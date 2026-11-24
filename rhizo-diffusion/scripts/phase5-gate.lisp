@@ -327,13 +327,31 @@ by linear interpolation in PROFILE ((depth theta) top to bottom)."
                              (:still-weak . ,(m still :largest-weak-fraction)))))))))))
 (dump-json "flow-percolation" *percolation*))
 
+;;; Section 2d's run length, patch layout and transport can be changed without
+;;; editing the script (defaults: the gate's 36 h run, layout seed 3, with and
+;;; without advection):
+;;;   RHIZO_WEATHER_HOURS=72  RHIZO_WEATHER_LAYOUT=5  RHIZO_WEATHER_ADVECT=yes|no
+(defparameter *weather-hours* (let ((v (uiop:getenv "RHIZO_WEATHER_HOURS"))) (if v (parse-integer v) 36)))
+(defparameter *weather-layout* (let ((v (uiop:getenv "RHIZO_WEATHER_LAYOUT"))) (if v (parse-integer v) 3)))
+(defparameter *weather-advect* (let ((v (uiop:getenv "RHIZO_WEATHER_ADVECT")))
+                                 (cond ((null v) '(t nil))
+                                       ((string-equal v "yes") '(t))
+                                       ((string-equal v "no") '(nil))
+                                       (t (error "RHIZO_WEATHER_ADVECT must be yes or no, not ~s" v)))))
+(defparameter *weather-json*
+  (if (and (= *weather-hours* 36) (= *weather-layout* 3) (equal *weather-advect* '(t nil)))
+      "flow-hysteresis"                 ; the gate run, read by the report builder
+      (format nil "flow-hysteresis-~dh-layout~d~a" *weather-hours* *weather-layout*
+              (cond ((rest *weather-advect*) "") ((first *weather-advect*) "-advect") (t "-still")))))
+
 (section "2d"
 (format t "~&  2d. hysteresis through weather (tagged simulation, Richards-driven theta):~%")
 (format t "      the window is the top 1.2 mm of a 30 cm freely draining profile: a 1D column (0.3 mm cells) takes~%")
 (format t "      the weather; its flux at 1.2 mm depth is the window's bottom boundary. Window: 1.2 mm square,~%")
-(format t "      1600 cells (nearest-seed, seed 1), 12 patches (layout seed 3), 1e9 degraders/L, constant induced~%")
+(format t "      1600 cells (nearest-seed, seed 1), 12 patches (layout seed ~d), 1e9 degraders/L, constant induced~%"
+        *weather-layout*)
 (format t "      production; rain 2 mm/h for 2 h a day, then evaporation 4 mm/day (surface limit -15000 cm);~%")
-(format t "      start at h = -80 cm; dt 30 s; 36 h; samples every 30 min~%")
+(format t "      start at h = -80 cm; dt 30 s; ~d h; samples every 30 min~%" *weather-hours*)
 (defun column-flux-history (soil weather h0 t-end dt depth)
   "Run a 1 um wide column of 0.3 mm cells, 30 cm deep (free drainage), under WEATHER from head H0, and
 return (values FLUX-FN THETA-FN): the water flux into a layer DEPTH thick through its bottom (per unit
@@ -362,13 +380,14 @@ functions of time."
               (lambda (time) (aref thetas (min steps (round time dt))))))))
 (let* ((side 1200d0)
        (tess (voronoi-grid-tessellation (make-nearest-seed-grid 1200 1200 1600 :seed 1)))
-       (positions (random-patch-positions 12 side side :seed 3))
+       (positions (random-patch-positions 12 side side :seed *weather-layout*))
        (nodes (mapcar (lambda (p) (nearest-cell tess p)) positions))
        (cell-positions (mapcar (lambda (id) (cell-position tess id)) nodes))
        (weather (rain-evaporation-schedule :rain-rate (/ 2000d0 3600d0) :rain-time 7200d0
                                            :evaporation-rate (/ 4000d0 86400d0) :period 86400d0))
        (column-theta nil)
-       (bottom-flux (multiple-value-bind (flux theta) (column-flux-history *loam* weather -8d5 (* 36 3600d0) 30d0 1200d0)
+       (bottom-flux (multiple-value-bind (flux theta)
+                        (column-flux-history *loam* weather -8d5 (quick-or (* 2 3600d0) (* *weather-hours* 3600d0)) 30d0 1200d0)
                       (setf column-theta theta)
                       flux))
        (base (loam-parameters 0.3d0))
@@ -377,7 +396,7 @@ functions of time."
                                                 (parameter-value base :induced-production)))
                        (:induced-production . 0d0))))
        (runs '()))
-  (dolist (advect '(t nil))
+  (dolist (advect *weather-advect*)
     (let* ((world (make-tagged-ahl-world tess nodes :parameters parameters :dt 30d0 :feedback nil
                                                     :degrader-density 1d9 :producer-density 5d14))
            (problem (make-richards-problem tess :soil *loam* :cell-index (mechanistic-world-cell-index world)
@@ -388,20 +407,24 @@ functions of time."
            (t0 (get-internal-real-time)))
       (multiple-value-bind (samples end)
           (connectivity-over-flow world problem state nodes cell-positions :millington-quirk
-                                  (quick-or 240 (round (* 36 3600) 30)) 60 70d0 side side :advect advect)
+                                  (quick-or 240 (round (* *weather-hours* 3600) 30)) 60 70d0 side side :advect advect)
         (declare (ignore end))
         (push (cons advect samples) runs)
         (format t "~&      ~:[without advection (theta from the flow only)~;with advection~]: ~,0f s, mass balance ~,1e~%"
                 advect (/ (- (get-internal-real-time) t0) internal-time-units-per-second)
                 (/ (abs (- (tagged-pool-balance world) balance0))
                    (max 1d-300 (species-mass world :tags-produced))))
-        (let ((second-cycle (or (remove-if (lambda (s) (< (getf s :time) 86400d0)) samples)
-                                samples))) ; quick mode has no second cycle
-          ;; NIL (printed n/a) when the samples do not hold both a drying and a wetting branch
-          (format t "        hysteresis gap (second cycle): mean degree ~:[n/a~;~:*~,3f~], largest weak ~:[n/a~;~:*~,3f~], one-way ~:[n/a~;~:*~,3f~]~%"
-                  (ignore-errors (hysteresis-gap second-cycle :key :mean-degree))
-                  (ignore-errors (hysteresis-gap second-cycle :key :largest-weak-fraction))
-                  (ignore-errors (hysteresis-gap second-cycle :key :one-way-fraction))))
+        ;; one gap per weather cycle after the first (day 1 starts from no signal): the samples
+        ;; from the start of day D to the start of day D+1, so both branches are in it. NIL (printed
+        ;; n/a) when they do not hold both a drying and a wetting branch (quick mode, a short last day).
+        (loop for day from 2 to (ceiling *weather-hours* 24)
+              for cycle = (remove-if-not (lambda (s) (<= (* (1- day) 86400d0) (getf s :time) (* day 86400d0)))
+                                         samples)
+              do (format t "        hysteresis gap (day ~d): mean degree ~:[n/a~;~:*~,3f~], largest weak ~:[n/a~;~:*~,3f~], one-way ~:[n/a~;~:*~,3f~]~%"
+                         day
+                         (ignore-errors (hysteresis-gap cycle :key :mean-degree))
+                         (ignore-errors (hysteresis-gap cycle :key :largest-weak-fraction))
+                         (ignore-errors (hysteresis-gap cycle :key :one-way-fraction))))
         (format t "        window theta ~,3f-~,3f over the run~%"
                 (reduce #'min samples :key (lambda (s) (getf s :theta))) (reduce #'max samples :key (lambda (s) (getf s :theta))))
         (format t "        time(h) theta (column) inflow(um^2/s)  weak  strong  degree  one-way  across along directed~%")
@@ -414,7 +437,7 @@ functions of time."
                     (if (getf s :spanning-across) "yes" "no") (if (getf s :spanning-along) "yes" "no")
                     (if (getf s :spanning-along-directed) "yes" "no"))))
         (finish-output))))
-  (dump-json "flow-hysteresis"
+  (dump-json *weather-json*
              (vec (loop for (advect . samples) in runs
                         collect `((:advect . ,(if advect t :false))
                                   (:samples . ,(vec (mapcar (lambda (s)
