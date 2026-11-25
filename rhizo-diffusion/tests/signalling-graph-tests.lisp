@@ -227,6 +227,11 @@ Millington-Quirk at theta 0.3, no sorption, no induction."
          (state (make-cell-state index '((:tag-0 . 3d0) (:tag-1 . 1.5d0) (:water . 0.5d0)))))
     (is (= 9d0 (total-tag-concentration state index '(:tag-0 :tag-1))))))
 
+(test tag-columns-lists-the-tag-species-in-patch-order
+  (let ((index (make-species-index (tagged-species 3 (ahl-literature-parameters)))))
+    (is (equal (list (gethash :tag-0 index) (gethash :tag-1 index) (gethash :tag-2 index))
+               (tag-columns index)))))
+
 (test tagged-concentration-field-sums-every-tag-per-cell
   (let* ((tess (make-rectangular-tessellation 4 4 :dx 10d0 :dy 10d0))
          (world (make-tagged-ahl-world tess '(5 10) :dt 1d0 :water-content 0.25d0))
@@ -241,14 +246,22 @@ Millington-Quirk at theta 0.3, no sorption, no induction."
       (is (= 1 (count-if #'plusp field)) "no other cell holds signal")
       (is (not (eq field (tagged-concentration-field world))) "a fresh vector on each call"))))
 
-(test tagged-concentration-field-can-take-the-strongest-tag
+(test tagged-zones-mark-each-patch-calling-zone
   (let* ((tess (make-rectangular-tessellation 4 4 :dx 10d0 :dy 10d0))
          (world (make-tagged-ahl-world tess '(5 10) :dt 1d0 :water-content 0.25d0))
          (state (mechanistic-world-state world))
          (species-index (mechanistic-world-species-index world))
-         (row (cell-id->index (mechanistic-world-cell-index world) 6)))
-    (setf (aref state row (gethash :tag-0 species-index)) 2d0
-          (aref state row (gethash :tag-1 species-index)) 3d0)
-    (is (= 12d0 (aref (tagged-concentration-field world :combine :max) row))
-        "the larger tag, 3 nmol/L soil, over theta 0.25")
-    (signals error (tagged-concentration-field world :combine :mean))))
+         (index (mechanistic-world-cell-index world))
+         (row6 (cell-id->index index 6))
+         (row7 (cell-id->index index 7)))
+    (setf (aref state row6 (gethash :tag-0 species-index)) 5d0 ; 20 nM: inside a 10 nM zone
+          (aref state row7 (gethash :tag-0 species-index)) 1d0 ;  4 nM: outside
+          (aref state row6 (gethash :tag-1 species-index)) 3d0) ; 12 nM: inside
+    (let ((zones (tagged-zones world 10d0)))
+      (is (= 2 (length zones)))
+      (is (every (lambda (zone) (= 16 (length zone))) zones))
+      (is (= 1 (sbit (first zones) row6)))
+      (is (= 0 (sbit (first zones) row7)))
+      (is (= 1 (count 1 (first zones))) "patch 0's zone is cell 6 only")
+      (is (= 1 (sbit (second zones) row6)))
+      (is (= 1 (count 1 (second zones)))))))

@@ -345,6 +345,8 @@
    #:tagged-reactions
    #:make-tagged-ahl-world
    #:tagged-edges
+   #:tagged-zones
+   #:tag-columns
    #:tagged-concentration-field
    #:tagged-pool-balance
 

@@ -114,42 +114,55 @@ MAKE-AHL-WORLD."
      (water-content-field water-content parameters)
      (relative-diffusivity-model relative-diffusivity parameters))))
 
+(defun tag-columns (species-index)
+  "Return the state columns of TAG-0, TAG-1, ... in SPECIES-INDEX, in patch
+order."
+  (loop for k from 0
+        for column = (gethash (tag-name k) species-index)
+        while column collect column))
+
+(defun tagged-zones (world threshold)
+  "Return one fresh bit vector per patch k, by dense cell index: 1 where
+patch k's own signal (tag k's pore-water concentration) is at least
+THRESHOLD. This is patch k's calling zone: patch j hears k when j's cell is
+in it (TAGGED-EDGES)."
+  (let* ((state (mechanistic-world-state world))
+         (species-index (mechanistic-world-species-index world))
+         (water (gethash :water species-index))
+         (n (array-dimension state 0)))
+    (mapcar (lambda (column)
+              (let ((zone (make-array n :element-type 'bit :initial-element 0)))
+                (dotimes (row n zone)
+                  (when (>= (/ (aref state row column) (aref state row water)) threshold)
+                    (setf (sbit zone row) 1)))))
+            (tag-columns species-index))))
+
 (defun tagged-edges (world node-cells threshold)
   "Return the directed edges (i . j), i /= j, of the signalling graph in the
 tagged WORLD: patch i's tag reaches patch j's cell (NTH j NODE-CELLS) at a
-pore-water concentration of at least THRESHOLD."
-  (let* ((state (mechanistic-world-state world))
-         (index (mechanistic-world-cell-index world))
-         (species-index (mechanistic-world-species-index world))
-         (water (gethash :water species-index))
+pore-water concentration of at least THRESHOLD, i.e. j's cell lies in patch
+i's calling zone (TAGGED-ZONES)."
+  (let* ((index (mechanistic-world-cell-index world))
          (rows (mapcar (lambda (cell) (cell-id->index index cell)) node-cells)))
-    (loop for i below (length node-cells)
-          for tag = (gethash (tag-name i) species-index)
+    (loop for zone in (tagged-zones world threshold)
+          for i from 0
           nconc (loop for row in rows
                       for j from 0
-                      when (and (/= i j) (>= (/ (aref state row tag) (aref state row water)) threshold))
+                      when (and (/= i j) (= 1 (sbit zone row)))
                         collect (cons i j)))))
 
-(defun tagged-concentration-field (world &key (combine :sum))
-  "Return a fresh vector, by dense cell index, of the pore-water
-concentration of the tags in the tagged WORLD (nM in the signalling units).
-COMBINE :SUM gives the total, the AHL a receiver in that cell senses; :MAX
-gives the strongest single patch's signal, the quantity TAGGED-EDGES
-compares with the threshold, so its threshold contour is each patch's
-calling zone."
+(defun tagged-concentration-field (world)
+  "Return a fresh vector, by dense cell index, of the total pore-water
+concentration of all tags in the tagged WORLD: the AHL a receiver in that
+cell senses (nM in the signalling units)."
   (let* ((state (mechanistic-world-state world))
          (species-index (mechanistic-world-species-index world))
          (water (gethash :water species-index))
-         (tags (loop for k from 0
-                     for column = (gethash (tag-name k) species-index)
-                     while column collect column))
+         (tags (tag-columns species-index))
          (field (make-array (array-dimension state 0) :element-type 'double-float)))
     (dotimes (row (length field) field)
-      (setf (aref field row)
-            (/ (ecase combine
-                 (:sum (loop for column in tags sum (aref state row column)))
-                 (:max (loop for column in tags maximize (aref state row column))))
-               (aref state row water))))))
+      (setf (aref field row) (/ (loop for column in tags sum (aref state row column))
+                                (aref state row water))))))
 
 (defun tagged-pool-balance (world)
   "Return all tags and their sorbed pools plus TAGS-LOST minus TAGS-PRODUCED
