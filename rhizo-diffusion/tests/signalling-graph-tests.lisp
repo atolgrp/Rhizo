@@ -226,3 +226,29 @@ Millington-Quirk at theta 0.3, no sorption, no induction."
          (index (make-species-index species))
          (state (make-cell-state index '((:tag-0 . 3d0) (:tag-1 . 1.5d0) (:water . 0.5d0)))))
     (is (= 9d0 (total-tag-concentration state index '(:tag-0 :tag-1))))))
+
+(test tagged-concentration-field-sums-every-tag-per-cell
+  (let* ((tess (make-rectangular-tessellation 4 4 :dx 10d0 :dy 10d0))
+         (world (make-tagged-ahl-world tess '(5 10) :dt 1d0 :water-content 0.25d0))
+         (state (mechanistic-world-state world))
+         (species-index (mechanistic-world-species-index world))
+         (row (cell-id->index (mechanistic-world-cell-index world) 6)))
+    (setf (aref state row (gethash :tag-0 species-index)) 2d0
+          (aref state row (gethash :tag-1 species-index)) 3d0)
+    (let ((field (tagged-concentration-field world)))
+      (is (= 16 (length field)))
+      (is (= 20d0 (aref field row)) "(2 + 3) nmol/L soil over theta 0.25")
+      (is (= 1 (count-if #'plusp field)) "no other cell holds signal")
+      (is (not (eq field (tagged-concentration-field world))) "a fresh vector on each call"))))
+
+(test tagged-concentration-field-can-take-the-strongest-tag
+  (let* ((tess (make-rectangular-tessellation 4 4 :dx 10d0 :dy 10d0))
+         (world (make-tagged-ahl-world tess '(5 10) :dt 1d0 :water-content 0.25d0))
+         (state (mechanistic-world-state world))
+         (species-index (mechanistic-world-species-index world))
+         (row (cell-id->index (mechanistic-world-cell-index world) 6)))
+    (setf (aref state row (gethash :tag-0 species-index)) 2d0
+          (aref state row (gethash :tag-1 species-index)) 3d0)
+    (is (= 12d0 (aref (tagged-concentration-field world :combine :max) row))
+        "the larger tag, 3 nmol/L soil, over theta 0.25")
+    (signals error (tagged-concentration-field world :combine :mean))))

@@ -345,6 +345,7 @@
    #:tagged-reactions
    #:make-tagged-ahl-world
    #:tagged-edges
+   #:tagged-concentration-field
    #:tagged-pool-balance
 
    ;; soil hydraulics: van Genuchten-Mualem relations (Phase 5)

@@ -130,6 +130,27 @@ pore-water concentration of at least THRESHOLD."
                       when (and (/= i j) (>= (/ (aref state row tag) (aref state row water)) threshold))
                         collect (cons i j)))))
 
+(defun tagged-concentration-field (world &key (combine :sum))
+  "Return a fresh vector, by dense cell index, of the pore-water
+concentration of the tags in the tagged WORLD (nM in the signalling units).
+COMBINE :SUM gives the total, the AHL a receiver in that cell senses; :MAX
+gives the strongest single patch's signal, the quantity TAGGED-EDGES
+compares with the threshold, so its threshold contour is each patch's
+calling zone."
+  (let* ((state (mechanistic-world-state world))
+         (species-index (mechanistic-world-species-index world))
+         (water (gethash :water species-index))
+         (tags (loop for k from 0
+                     for column = (gethash (tag-name k) species-index)
+                     while column collect column))
+         (field (make-array (array-dimension state 0) :element-type 'double-float)))
+    (dotimes (row (length field) field)
+      (setf (aref field row)
+            (/ (ecase combine
+                 (:sum (loop for column in tags sum (aref state row column)))
+                 (:max (loop for column in tags maximize (aref state row column))))
+               (aref state row water))))))
+
 (defun tagged-pool-balance (world)
   "Return all tags and their sorbed pools plus TAGS-LOST minus TAGS-PRODUCED
 in WORLD: invariant in a conserving run."

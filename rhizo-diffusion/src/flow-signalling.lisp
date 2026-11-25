@@ -374,7 +374,7 @@ first RAIN-TIME of every PERIOD, then -EVAPORATION-RATE (outflow) - an
 
 (defun connectivity-over-flow (world problem state node-cells positions relation n-steps
                                sample-every threshold width height
-                               &key (margin (/ width 10d0)) (advect t) richards-options)
+                               &key (margin (/ width 10d0)) (advect t) richards-options observer)
   "Run the tagged WORLD for N-STEPS with Richards flow (PROBLEM from STATE;
 RUN-WITH-FLOW!, ADVECT as for STEP-FLOW-TRANSPORT!) and every SAMPLE-EVERY
 steps record the plist :TIME, :THETA (area-mean water content), :INFLOW
@@ -382,8 +382,10 @@ steps record the plist :TIME, :THETA (area-mean water content), :INFLOW
 FLOW-GRAPH-CONNECTIVITY of the TAGGED-EDGES (THRESHOLD) among the patches in
 NODE-CELLS at POSITIONS on WIDTH x HEIGHT. RELATION is a relative-
 diffusivity function, or a name resolved with the porosity of the problem's
-soil (FLOW-SOIL-PARAMETERS). Returns (values SAMPLES FINAL-STATE). Mutates
-WORLD."
+soil (FLOW-SOIL-PARAMETERS). OBSERVER, when given, is called with each
+sample, WORLD and the flow state right after the sample is taken, to record
+fields for animation; it must not change WORLD. Returns (values SAMPLES
+FINAL-STATE). Mutates WORLD."
   (let* ((soil (svref (richards-problem-soils problem) 0))
          (xi (if (functionp relation)
                  relation
@@ -392,19 +394,22 @@ WORLD."
          (areas (flux-stencil-areas (richards-problem-stencil problem)))
          (total-area (reduce #'+ areas)))
     (values (loop for done from sample-every to n-steps by sample-every
-                  collect (let ((before state))
+                  collect (let ((before state) (sample nil))
                             (setf state (run-with-flow! world problem state sample-every xi
                                                         :advect advect
                                                         :richards-options richards-options))
-                            (list* :time (richards-state-time state)
-                                   :theta (/ (loop for i below (length areas)
-                                                   sum (* (aref areas i)
-                                                          (aref (richards-state-water-contents state) i)))
-                                             total-area)
-                                   :inflow (/ (- (richards-cumulative-inflow state)
-                                                 (richards-cumulative-inflow before))
-                                              (- (richards-state-time state) (richards-state-time before)))
-                                   (flow-graph-connectivity positions
-                                                            (tagged-edges world node-cells threshold)
-                                                            width height margin))))
+                            (setf sample
+                                  (list* :time (richards-state-time state)
+                                         :theta (/ (loop for i below (length areas)
+                                                         sum (* (aref areas i)
+                                                                (aref (richards-state-water-contents state) i)))
+                                                   total-area)
+                                         :inflow (/ (- (richards-cumulative-inflow state)
+                                                       (richards-cumulative-inflow before))
+                                                    (- (richards-state-time state) (richards-state-time before)))
+                                         (flow-graph-connectivity positions
+                                                                  (tagged-edges world node-cells threshold)
+                                                                  width height margin)))
+                            (when observer (funcall observer sample world state))
+                            sample))
             state)))

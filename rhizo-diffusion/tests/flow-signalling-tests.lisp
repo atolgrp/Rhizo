@@ -284,3 +284,25 @@ concentration C0 in water content THETA0, no reactions."
               "advect ~a: tagged balance incl. exports" advect)
           (unless advect
             (is (= 0d0 (species-exported world (tag-name 0))) "no advection: nothing carried out")))))))
+
+(test connectivity-over-flow-calls-its-observer-after-each-sample
+  (let* ((soil (um-loam))
+         (tess (make-rectangular-tessellation 8 8 :dx 25d0 :dy 25d0))
+         (nodes '(9 14 49 54))
+         (positions (mapcar (lambda (id) (cell-position tess id)) nodes))
+         (parameters (flow-soil-parameters (ahl-literature-parameters) soil 0.3d0))
+         (world (make-tagged-ahl-world tess nodes :parameters parameters :dt 20d0
+                                                  :degrader-density 1d9 :producer-density 5d14))
+         (problem (make-richards-problem tess :soil soil
+                                              :cell-index (mechanistic-world-cell-index world)
+                                              :boundaries '((:top :flux 0.5d0) (:bottom :free-drainage))))
+         (calls '())
+         (samples (connectivity-over-flow world problem (make-richards-state problem (steady-drainage-head soil 0.1d0))
+                                          nodes positions :millington-quirk 30 10 70d0 200d0 200d0
+                                          :observer (lambda (sample w state)
+                                                      (push (list sample w (richards-state-time state)) calls)))))
+    (setf calls (reverse calls))
+    (is (= 3 (length calls)))
+    (is (every #'eq samples (mapcar #'first calls)) "the samples it returns, in order")
+    (is (every (lambda (call) (eq world (second call))) calls))
+    (is (equal '(200d0 400d0 600d0) (mapcar #'third calls)) "the flow state right after each sample")))
