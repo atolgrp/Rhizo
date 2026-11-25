@@ -343,6 +343,14 @@ by linear interpolation in PROFILE ((depth theta) top to bottom)."
       "flow-hysteresis"                 ; the gate run, read by the report builder
       (format nil "flow-hysteresis-~dh-layout~d~a" *weather-hours* *weather-layout*
               (cond ((rest *weather-advect*) "") ((first *weather-advect*) "-advect") (t "-still")))))
+;;; RHIZO_WEATHER_FRAMES=1 also records, at every sample, each cell's water content, its total
+;;; pore-water AHL (signal), each patch's calling zone (zones: the cells where that patch's own
+;;; signal is at least 70 nM, as hex bits packed LSB first; a link i -> j is j's cell in zone
+;;; i) and the active links, for time-lapse animation: <json name>-frames.json in
+;;; RHIZO_REPORT_DIR. Values are scaled integers to keep the file small: theta x 1000, and
+;;; log10 of AHL in nM x 100 (floored at 1e-3 nM). The raster maps every third pixel of the
+;;; 1200 x 1200 um window (y down) to its cell's index in the frames.
+(defparameter *weather-frames* (uiop:getenv "RHIZO_WEATHER_FRAMES"))
 
 (section "2d"
 (format t "~&  2d. hysteresis through weather (tagged simulation, Richards-driven theta):~%")
@@ -379,7 +387,8 @@ functions of time."
       (values (lambda (time) (let ((s (slot time))) (- (/ (- (aref volumes s) (aref volumes (1- s))) dt))))
               (lambda (time) (aref thetas (min steps (round time dt))))))))
 (let* ((side 1200d0)
-       (tess (voronoi-grid-tessellation (make-nearest-seed-grid 1200 1200 1600 :seed 1)))
+       (grid (make-nearest-seed-grid 1200 1200 1600 :seed 1))
+       (tess (voronoi-grid-tessellation grid))
        (positions (random-patch-positions 12 side side :seed *weather-layout*))
        (nodes (mapcar (lambda (p) (nearest-cell tess p)) positions))
        (cell-positions (mapcar (lambda (id) (cell-position tess id)) nodes))
@@ -395,7 +404,9 @@ functions of time."
                      `((:basal-production . ,(+ (parameter-value base :basal-production)
                                                 (parameter-value base :induced-production)))
                        (:induced-production . 0d0))))
-       (runs '()))
+       (runs '())
+       (frame-runs '())
+       (raster nil))
   (dolist (advect *weather-advect*)
     (let* ((world (make-tagged-ahl-world tess nodes :parameters parameters :dt 30d0 :feedback nil
                                                     :degrader-density 1d9 :producer-density 5d14))
@@ -404,12 +415,46 @@ functions of time."
                                                               (:bottom :flux ,bottom-flux))))
            (state (make-richards-state problem -8d5))
            (balance0 (tagged-pool-balance world))
-           (t0 (get-internal-real-time)))
+           (t0 (get-internal-real-time))
+           (frames '()))
+      (when (and *weather-frames* (null raster))
+        (setf raster (let ((ids (voronoi-grid-ids grid))
+                           (index (mechanistic-world-cell-index world))
+                           (cells (make-array (* 400 400))))
+                       (dotimes (y 400 cells)
+                         (dotimes (x 400)
+                           (setf (aref cells (+ x (* 400 y)))
+                                 (cell-id->index index (aref ids (1+ (* 3 x)) (1+ (* 3 y))))))))))
       (multiple-value-bind (samples end)
           (connectivity-over-flow world problem state nodes cell-positions :millington-quirk
-                                  (quick-or 240 (round (* *weather-hours* 3600) 30)) 60 70d0 side side :advect advect)
+                                  (quick-or 240 (round (* *weather-hours* 3600) 30)) 60 70d0 side side :advect advect
+                                  :observer (when *weather-frames*
+                                              (lambda (sample w flow)
+                                                (push `((:time . ,(round (getf sample :time)))
+                                                        (:mean-theta . ,(getf sample :theta))
+                                                        (:theta . ,(map 'vector (lambda (x) (round (* 1000 x)))
+                                                                        (richards-state-water-contents flow)))
+                                                        (:signal . ,(map 'vector (lambda (c) (round (* 100 (log (max c 1d-3) 10))))
+                                                                         (tagged-concentration-field w)))
+                                                        (:zones . ,(vec (mapcar (lambda (zone) ; bits packed LSB first, as hex
+                                                                                  (with-output-to-string (s)
+                                                                                    (loop for b below (ceiling (length zone) 8)
+                                                                                          do (format s "~(~2,'0x~)"
+                                                                                                     (loop for i below 8
+                                                                                                           for c = (+ (* 8 b) i)
+                                                                                                           when (and (< c (length zone)) (= 1 (sbit zone c)))
+                                                                                                             sum (ash 1 i))))))
+                                                                                (tagged-zones w 70d0))))
+                                                        (:edges . ,(vec (mapcar (lambda (e) (vector (car e) (cdr e)))
+                                                                                (tagged-edges w nodes 70d0))))
+                                                        (:weak . ,(float (getf sample :largest-weak-fraction)))
+                                                        (:strong . ,(float (getf sample :largest-strong-fraction)))
+                                                        (:degree . ,(float (getf sample :mean-degree)))
+                                                        (:one-way . ,(float (getf sample :one-way-fraction))))
+                                                      frames))))
         (declare (ignore end))
         (push (cons advect samples) runs)
+        (when *weather-frames* (push (cons advect (reverse frames)) frame-runs))
         (format t "~&      ~:[without advection (theta from the flow only)~;with advection~]: ~,0f s, mass balance ~,1e~%"
                 advect (/ (- (get-internal-real-time) t0) internal-time-units-per-second)
                 (/ (abs (- (tagged-pool-balance world) balance0))
@@ -437,6 +482,15 @@ functions of time."
                     (if (getf s :spanning-across) "yes" "no") (if (getf s :spanning-along) "yes" "no")
                     (if (getf s :spanning-along-directed) "yes" "no"))))
         (finish-output))))
+  (when *weather-frames*
+    (dump-json (format nil "~a-frames" *weather-json*)
+               `((:hours . ,*weather-hours*) (:layout-seed . ,*weather-layout*) (:grid-seed . 1)
+                 (:side . ,side) (:threshold . 70)
+                 (:raster . ((:width . 400) (:height . 400) (:pixel . 3) (:cells . ,raster)))
+                 (:patches . ,(vec (mapcar (lambda (p) (vector (car p) (cdr p))) cell-positions)))
+                 (:runs . ,(vec (loop for (advect . frames) in (reverse frame-runs)
+                                      collect `((:advect . ,(if advect t :false))
+                                                (:frames . ,(vec frames)))))))))
   (dump-json *weather-json*
              (vec (loop for (advect . samples) in runs
                         collect `((:advect . ,(if advect t :false))
