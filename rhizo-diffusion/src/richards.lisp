@@ -33,6 +33,10 @@
 ;;; h and q are numbers or functions of time. Elevation is a function of a
 ;;; point; by default -y, since y grows downward (depth).
 ;;;
+;;; Root water uptake (:ROOT-UPTAKE, root-uptake.lisp) adds A_i S_i(h_i) to
+;;; R_i: a Feddes sink, counted per cell so the water balance closes
+;;; (RICHARDS-NET-INFLOW).
+;;;
 ;;; Assumed: a rigid soil, no hysteresis in theta(h), no ponded storage,
 ;;; an air phase at atmospheric pressure (Richards' assumption).
 
@@ -96,17 +100,50 @@ see the file header. ELEVATION is a function of a point."
   soils        ; simple-vector of VAN-GENUCHTEN, one per cell
   boundaries   ; list of RICHARDS-BOUNDARY
   face-mean    ; :ARITHMETIC or :UPSTREAM
-  form)        ; :MIXED or :HEAD
+  form         ; :MIXED or :HEAD
+  uptake)      ; NIL or a RICHARDS-UPTAKE: root water uptake (root-uptake.lisp)
+
+(defstruct (richards-uptake (:constructor %make-richards-uptake))
+  weights        ; (simple-array double-float (n)): b_i, with sum_i A_i b_i = 1
+  transpiration  ; T_p per unit surface: a number or a function of time
+  width          ; W, the length of the domain's top surface
+  stress)        ; FEDDES-STRESS
+
+(defun make-richards-uptake (tessellation cell-index stencil spec)
+  "Return the RICHARDS-UPTAKE of SPEC, a plist (:TRANSPIRATION T_p
+:ROOT-DENSITY fn :STRESS feddes-stress): T_p per unit surface (a number or a
+function of time), fn a function of a cell id giving its relative root
+density (>= 0, normalised here so sum_i A_i b_i = 1), on TESSELLATION's
+cells in CELL-INDEX order. Signals an error for a missing or invalid entry,
+no roots at all, or a tessellation without a top boundary."
+  (destructuring-bind (&key transpiration root-density stress) spec
+    (unless (and transpiration (functionp root-density) (feddes-stress-p stress))
+      (error "MAKE-RICHARDS-PROBLEM: :ROOT-UPTAKE needs :TRANSPIRATION, :ROOT-DENSITY (a function of a cell id) and :STRESS (a FEDDES-STRESS)"))
+    (let* ((areas (flux-stencil-areas stencil))
+           (n (length areas))
+           (density (make-array n :element-type 'double-float))
+           (width (loop for (nil length) in (boundary-faces tessellation :top) sum (float length 1d0))))
+      (dotimes (i n)
+        (let ((rho (float (funcall root-density (index->cell-id cell-index i)) 1d0)))
+          (when (minusp rho) (error "MAKE-RICHARDS-PROBLEM: negative root density ~a" rho))
+          (setf (aref density i) rho)))
+      (let ((total (loop for i below n sum (* (aref areas i) (aref density i)))))
+        (unless (plusp total) (error "MAKE-RICHARDS-PROBLEM: the root density is zero everywhere"))
+        (unless (plusp width) (error "MAKE-RICHARDS-PROBLEM: root uptake needs a top surface"))
+        (%make-richards-uptake :weights (map '(simple-array double-float (*)) (lambda (r) (/ r total)) density)
+                               :transpiration transpiration :width width :stress stress)))))
 
 (defun make-richards-problem (tessellation &key soil soil-field boundaries cell-index
                                                 (elevation #'depth-elevation)
-                                                (face-mean :arithmetic) (form :mixed))
+                                                (face-mean :arithmetic) (form :mixed) root-uptake)
   "Return a RICHARDS-PROBLEM on TESSELLATION. SOIL is one VAN-GENUCHTEN
 soil for every cell, or SOIL-FIELD a function of a cell id returning one.
 BOUNDARIES is a list of (side kind . arguments) (see the file header);
 faces not named are no-flux. CELL-INDEX defaults to a fresh one (pass a
 world's to couple flow to its transport). ELEVATION is a function of a
-point. FACE-MEAN is :ARITHMETIC or :UPSTREAM; FORM :MIXED or :HEAD."
+point. FACE-MEAN is :ARITHMETIC or :UPSTREAM; FORM :MIXED or :HEAD.
+ROOT-UPTAKE, if given, is a plist for MAKE-RICHARDS-UPTAKE: a Feddes sink
+(root-uptake.lisp)."
   (unless (member face-mean '(:arithmetic :upstream))
     (error "MAKE-RICHARDS-PROBLEM: unknown face mean ~s" face-mean))
   (unless (member form '(:mixed :head))
@@ -115,6 +152,7 @@ point. FACE-MEAN is :ARITHMETIC or :UPSTREAM; FORM :MIXED or :HEAD."
     (error "MAKE-RICHARDS-PROBLEM: give exactly one of SOIL and SOIL-FIELD"))
   (let* ((cell-index (or cell-index (make-cell-index tessellation)))
          (n (cell-index-count cell-index))
+         (stencil (make-flux-stencil tessellation cell-index))
          (elevations (make-array n :element-type 'double-float))
          (soils (make-array n)))
     (dotimes (i n)
@@ -123,12 +161,13 @@ point. FACE-MEAN is :ARITHMETIC or :UPSTREAM; FORM :MIXED or :HEAD."
               (svref soils i) (if soil soil (funcall soil-field id)))))
     (%make-richards-problem
      :tessellation tessellation :cell-index cell-index
-     :stencil (make-flux-stencil tessellation cell-index)
+     :stencil stencil
      :elevations elevations :soils soils
      :boundaries (mapcan (lambda (spec)
                            (make-richards-boundaries tessellation cell-index spec elevation))
                          boundaries)
-     :face-mean face-mean :form form)))
+     :face-mean face-mean :form form
+     :uptake (and root-uptake (make-richards-uptake tessellation cell-index stencil root-uptake)))))
 
 (defstruct (richards-state (:constructor %make-richards-state))
   (time 0d0 :type double-float)
@@ -136,6 +175,7 @@ point. FACE-MEAN is :ARITHMETIC or :UPSTREAM; FORM :MIXED or :HEAD."
   water-contents   ; theta(h) in each cell
   face-volumes     ; per stencil face: cumulative volume out of the cell through it
   boundary-volumes ; per cell: cumulative net inflow through boundary faces
+  uptake-volumes   ; per cell: cumulative volume taken up by roots
   next-dt)         ; the step RUN-RICHARDS would take next, or NIL
 
 (defun richards-water-contents (problem heads)
@@ -161,7 +201,8 @@ problem's cell-index order. No water has crossed any face yet."
      :time 0d0 :heads h :water-contents (richards-water-contents problem h)
      :face-volumes (make-array (length (flux-stencil-neighbors (richards-problem-stencil problem)))
                                :element-type 'double-float :initial-element 0d0)
-     :boundary-volumes (make-array n :element-type 'double-float :initial-element 0d0))))
+     :boundary-volumes (make-array n :element-type 'double-float :initial-element 0d0)
+     :uptake-volumes (make-array n :element-type 'double-float :initial-element 0d0))))
 
 (defun face-conductivity (face-mean k-i k-j dk-i dk-j dh)
   "Return (values K_face dK_face/dh_i dK_face/dh_j) for a face between
@@ -204,12 +245,13 @@ cell, of SOIL at head H-I (K-I, DK-I, elevation Z-I) - see the file header."
 
 (defun richards-system (problem h h-old theta-old dt time)
   "Return (values RESIDUAL DIAGONAL OFF-DIAGONAL FACE-FLUXES
-BOUNDARY-FLUXES) of PROBLEM's backward Euler step of DT ending at TIME,
-at heads H, from heads H-OLD with water contents THETA-OLD: the residual R
-of the file header, the Jacobian dR/dh as a CSR matrix on the problem's
-stencil (APPLY-CSR-MATRIX), the volumetric flux out of each cell through
-each stencil face, and each cell's net inflow through boundary faces.
-All fresh vectors."
+BOUNDARY-FLUXES UPTAKE) of PROBLEM's backward Euler step of DT ending at
+TIME, at heads H, from heads H-OLD with water contents THETA-OLD: the
+residual R of the file header (plus each cell's root uptake A_i S_i), the
+Jacobian dR/dh as a CSR matrix on the problem's stencil
+(APPLY-CSR-MATRIX), the volumetric flux out of each cell through each
+stencil face, each cell's net inflow through boundary faces and each
+cell's root uptake rate (zero without roots). All fresh vectors."
   (let* ((stencil (richards-problem-stencil problem))
          (areas (flux-stencil-areas stencil))
          (offsets (flux-stencil-offsets stencil))
@@ -228,7 +270,8 @@ All fresh vectors."
          (diagonal (make-array n :element-type 'double-float))
          (off (make-array n-faces :element-type 'double-float))
          (face-fluxes (make-array n-faces :element-type 'double-float))
-         (boundary-fluxes (make-array n :element-type 'double-float :initial-element 0d0)))
+         (boundary-fluxes (make-array n :element-type 'double-float :initial-element 0d0))
+         (uptake (make-array n :element-type 'double-float :initial-element 0d0)))
     (declare (type (simple-array double-float (*)) h h-old theta-old z areas conductances))
     (dotimes (i n)
       (let ((soil (svref soils i)) (hi (aref h i)))
@@ -263,7 +306,21 @@ All fresh vectors."
           (decf (aref residual i) inflow)
           (decf (aref diagonal i) d-inflow)
           (incf (aref boundary-fluxes i) inflow))))
-    (values residual diagonal off face-fluxes boundary-fluxes)))
+    (let ((roots (richards-problem-uptake problem)))
+      (when roots
+        (let* ((weights (richards-uptake-weights roots))
+               (stress (richards-uptake-stress roots))
+               (tp (time-value (richards-uptake-transpiration roots) time))
+               (potential (* tp (richards-uptake-width roots))))
+          (dotimes (i n)
+            (let ((w (aref weights i)))
+              (when (plusp w)
+                (multiple-value-bind (alpha d-alpha) (feddes-alpha stress (aref h i) tp)
+                  (let ((scale (* (aref areas i) w potential)))
+                    (setf (aref uptake i) (* scale alpha))
+                    (incf (aref residual i) (* scale alpha))
+                    (incf (aref diagonal i) (* scale d-alpha))))))))))
+    (values residual diagonal off face-fluxes boundary-fluxes uptake)))
 
 (define-condition richards-nonconvergence (error)
   ((time :initarg :time :reader richards-nonconvergence-time)
@@ -292,7 +349,7 @@ LINEAR-SOLVER-FAILURE and arithmetic errors pass through."
          (time (+ (richards-state-time state) dt))
          (h (copy-seq h-old)))
     (loop for iteration from 0
-          do (multiple-value-bind (residual diagonal off face-fluxes boundary-fluxes)
+          do (multiple-value-bind (residual diagonal off face-fluxes boundary-fluxes uptake)
                  (richards-system problem h h-old theta-old dt time)
                (let ((err (loop for i below n
                                 maximize (abs (/ (* dt (aref residual i)) (aref areas i))))))
@@ -305,6 +362,8 @@ LINEAR-SOLVER-FAILURE and arithmetic errors pass through."
                                                          (richards-state-face-volumes state))
                               :boundary-volumes (vector-axpy dt boundary-fluxes
                                                              (richards-state-boundary-volumes state))
+                              :uptake-volumes (vector-axpy dt uptake
+                                                           (richards-state-uptake-volumes state))
                               :next-dt (richards-state-next-dt state))
                              iteration)))
                  (when (>= iteration max-iterations)
@@ -374,19 +433,31 @@ given, is called with each accepted state. STATS is a plist (:STEPS
   "Return the net volume that has entered through boundary faces up to STATE."
   (reduce #'+ (richards-state-boundary-volumes state)))
 
+(defun richards-cumulative-uptake (state)
+  "Return the volume roots have taken up to STATE (0 without roots)."
+  (reduce #'+ (richards-state-uptake-volumes state)))
+
+(defun richards-net-inflow (start end)
+  "Return the net boundary inflow minus root uptake between states START
+and END: what the storage should have gained."
+  (- (- (richards-cumulative-inflow end) (richards-cumulative-inflow start))
+     (- (richards-cumulative-uptake end) (richards-cumulative-uptake start))))
+
 (defun richards-mass-balance-error (problem start end &key absolute)
   "Return the water-balance error between states START and END of PROBLEM:
-(storage change - net boundary inflow) / net inflow, i.e. 1 minus the mass
-balance ratio of Celia et al. (1990); the plain difference when ABSOLUTE.
-Measured, not assumed: both terms come from the states."
+(storage change - net inflow) / net inflow, net inflow being boundary
+inflow minus root uptake, i.e. 1 minus the mass balance ratio of Celia et
+al. (1990); the plain difference when ABSOLUTE. Measured, not assumed: all
+terms come from the states."
   (let ((stored (- (richards-storage problem end) (richards-storage problem start)))
-        (inflow (- (richards-cumulative-inflow end) (richards-cumulative-inflow start))))
+        (inflow (richards-net-inflow start end)))
     (if absolute
         (- stored inflow)
         (/ (- stored inflow) inflow))))
 
 (defun richards-mass-balance-ratio (problem start end)
   "Return Celia et al.'s (1990) mass balance ratio between states START and
-END of PROBLEM: storage change over net boundary inflow (1 when exact)."
+END of PROBLEM: storage change over net inflow (boundary inflow minus root
+uptake; 1 when exact)."
   (/ (- (richards-storage problem end) (richards-storage problem start))
-     (- (richards-cumulative-inflow end) (richards-cumulative-inflow start))))
+     (richards-net-inflow start end)))

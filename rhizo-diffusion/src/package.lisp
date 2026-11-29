@@ -428,6 +428,18 @@
    #:richards-mass-balance-error
    #:richards-mass-balance-ratio
 
+   ;; root water uptake (Phase 5 follow-up)
+   #:potato-feddes-parameters
+   #:make-feddes-stress
+   #:feddes-stress-p
+   #:feddes-h3
+   #:feddes-alpha
+   #:root-fraction-above
+   #:exponential-root-density
+   #:richards-state-uptake-volumes
+   #:richards-cumulative-uptake
+   #:richards-net-inflow
+
    ;; advective transport: flow fields and exports (Phase 5)
    #:set-flow-field!
    #:species-exported
