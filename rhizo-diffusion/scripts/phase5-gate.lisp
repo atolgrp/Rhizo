@@ -73,6 +73,17 @@ by linear interpolation in PROFILE ((depth theta) top to bottom)."
 
 (defparameter *report-dir* (uiop:getenv "RHIZO_REPORT_DIR"))
 
+;;; RHIZO_ADVECTION_LIMITER=van-leer (or minmod, superbee, mc) gives sections
+;;; 2b and 2d flux-limited advection (flux-limiter.lisp); default upwind, as
+;;; the gate was run. RHIZO_GATE_CELLS="1600" limits 2b to those cell counts.
+(defparameter *advection-limiter*
+  (let ((v (uiop:getenv "RHIZO_ADVECTION_LIMITER")))
+    (if v (intern (string-upcase v) :keyword) :upwind)))
+(advection-limiter *advection-limiter*) ; refuse an unknown name before any run
+(defparameter *gate-cells*
+  (let ((v (uiop:getenv "RHIZO_GATE_CELLS")))
+    (and v (mapcar #'parse-integer (uiop:split-string v :separator ",")))))
+
 (defun dump-json (name object)
   (when *report-dir*
     (with-open-file (s (merge-pathnames (format nil "~a.json" name)
@@ -225,6 +236,7 @@ by linear interpolation in PROFILE ((depth theta) top to bottom)."
 (section "2b"
 (format t "~&  2b. engine check: one induced producer under Richards-driven steady rain, q = 1 um/s, 1e9 degraders/L~%")
 (format t "      1600 um square (nearest-seed, seed 1); top flux, free drainage; steady state; ranges by 30-degree sectors~%")
+(format t "      advection face values: ~(~a~)~%" *advection-limiter*)
 (let* ((q 1d0)
        (theta (steady-drainage-water-content *loam* q))
        (base (loam-parameters theta))
@@ -235,7 +247,7 @@ by linear interpolation in PROFILE ((depth theta) top to bottom)."
        (analytic (multiple-value-bind (c thr scale) (flow-signal-field base q *biotic* :steady)
                    (mapcar (lambda (a) (directional-calling-distance c thr a scale))
                            (list 0d0 (/ pi 2) pi)))))
-  (dolist (n (quick-or '(400) '(1600 6400)))
+  (dolist (n (quick-or '(400) (or *gate-cells* '(1600 6400))))
     (let* ((tess (voronoi-grid-tessellation (make-nearest-seed-grid 1600 1600 n :seed 1)))
            (centre '(800d0 . 500d0))
            (source (nearest-cell tess centre))
@@ -259,7 +271,8 @@ by linear interpolation in PROFILE ((depth theta) top to bottom)."
         (set-water-content! world (let ((th (richards-state-water-contents steady)))
                                     (lambda (id) (aref th (cell-id->index index id))))
                             (relative-diffusivity-model :millington-quirk p))
-        (set-flow-field! world faces outflows))
+        (set-flow-field! world faces outflows)
+        (set-advection-limiter! world *advection-limiter*))
       (let ((balance0 (signal-pool-balance world :ahl)))
         (multiple-value-bind (steps change outcome) (step-to-steady-state! world :ahl :max-steps 200000)
           (let ((simulated (mapcar (lambda (a)
@@ -359,7 +372,8 @@ by linear interpolation in PROFILE ((depth theta) top to bottom)."
 (format t "      1600 cells (nearest-seed, seed 1), 12 patches (layout seed ~d), 1e9 degraders/L, constant induced~%"
         *weather-layout*)
 (format t "      production; rain 2 mm/h for 2 h a day, then evaporation 4 mm/day (surface limit -15000 cm);~%")
-(format t "      start at h = -80 cm; dt 30 s; ~d h; samples every 30 min~%" *weather-hours*)
+(format t "      start at h = -80 cm; dt 30 s; ~d h; samples every 30 min; advection face values: ~(~a~)~%"
+        *weather-hours* *advection-limiter*)
 (defun column-flux-history (soil weather h0 t-end dt depth)
   "Run a 1 um wide column of 0.3 mm cells, 30 cm deep (free drainage), under WEATHER from head H0, and
 return (values FLUX-FN THETA-FN): the water flux into a layer DEPTH thick through its bottom (per unit
@@ -414,7 +428,8 @@ functions of time."
                                                 :boundaries `((:top :atmospheric ,weather -1.5d8)
                                                               (:bottom :flux ,bottom-flux))))
            (state (make-richards-state problem -8d5))
-           (balance0 (tagged-pool-balance world))
+           (balance0 (progn (set-advection-limiter! world *advection-limiter*)
+                            (tagged-pool-balance world)))
            (t0 (get-internal-real-time))
            (frames '()))
       (when (and *weather-frames* (null raster))
