@@ -331,13 +331,23 @@ solve: amounts are conserved to about this accuracy per step. CG reaches
 true residual does not always get there.")
 
 (defun advection-diffusion-column (stencil dt diffusivity column capacity face-fluxes
-                                   boundary-outflows &key (tolerance *advection-tolerance*))
-  "Return (values AMOUNTS ITERATIONS EXPORTED): one backward Euler step of
-DT of advection (upwind, FACE-FLUXES per stencil face, BOUNDARY-OUTFLOWS
-per cell or NIL) and diffusion (DIFFUSIVITY per cell) of COLUMN, one
-species' amounts per cell volume with storage CAPACITY (per cell, or NIL
-for 1) - see above. EXPORTED is the amount carried out through the
-boundary during the step (area-weighted, as SPECIES-MASS)."
+                                   boundary-outflows &key (tolerance *advection-tolerance*)
+                                                          limiter geometry
+                                                          (max-corrections *max-deferred-corrections*)
+                                                          (correction-tolerance *deferred-correction-tolerance*))
+  "Return (values AMOUNTS ITERATIONS EXPORTED CORRECTIONS): one backward
+Euler step of DT of advection (FACE-FLUXES per stencil face,
+BOUNDARY-OUTFLOWS per cell or NIL) and diffusion (DIFFUSIVITY per cell) of
+COLUMN, one species' amounts per cell volume with storage CAPACITY (per
+cell, or NIL for 1) - see above. Face values are upwind when LIMITER is
+NIL; otherwise LIMITER (a function psi(r), see ADVECTION-LIMITER) limits
+second-order face values built on GEOMETRY (MAKE-ADVECTION-GEOMETRY),
+solved by deferred correction (flux-limiter.lisp) until the cell values
+change by at most CORRECTION-TOLERANCE (relative, max norm), signalling
+DEFERRED-CORRECTION-FAILURE after MAX-CORRECTIONS. EXPORTED is the amount
+carried out through the boundary during the step (area-weighted, as
+SPECIES-MASS); ITERATIONS the most BiCGSTAB iterations of any solve;
+CORRECTIONS the number of deferred corrections (0 for upwind)."
   (declare (type (simple-array double-float (*)) face-fluxes))
   (let* ((areas (flux-stencil-areas stencil))
          (offsets (flux-stencil-offsets stencil))
@@ -354,15 +364,50 @@ boundary during the step (area-weighted, as SPECIES-MASS)."
             for q = (aref face-fluxes k)
             do (incf (aref diagonal i) (+ (aref coefficients k) (* dt (max q 0d0))))
                (setf (aref off k) (- (+ (aref coefficients k) (* dt (max (- q) 0d0)))))))
-    (multiple-value-bind (x iterations)
-        (bicgstab (lambda (v) (apply-csr-matrix stencil diagonal off v))
-                  b (intensity-column column capacity)
-                  :inverse-diagonal (safe-inverse-diagonal diagonal) :tolerance tolerance)
-      (values (if capacity (map '(simple-array double-float (*)) #'* capacity x) x)
-              iterations
-              (if boundary-outflows
-                  (* dt (loop for i below n sum (* (aref boundary-outflows i) (aref x i))))
-                  0d0)))))
+    (let ((inverse (safe-inverse-diagonal diagonal))
+          (corrections 0))
+      (flet ((solve (rhs x0)
+               (bicgstab (lambda (v) (apply-csr-matrix stencil diagonal off v))
+                         rhs x0 :inverse-diagonal inverse :tolerance tolerance)))
+        (multiple-value-bind (x iterations) (solve b (intensity-column column capacity))
+          (when limiter
+            (loop
+              (let ((rhs (corrected-right-hand-side
+                          stencil b dt (limited-correction-fluxes stencil geometry face-fluxes x limiter))))
+                (multiple-value-bind (x-new its) (solve rhs x)
+                  (incf corrections)
+                  (setf iterations (max iterations its))
+                  (let ((change (relative-change x-new x)))
+                    (setf x x-new)
+                    (cond ((<= change correction-tolerance) (return))
+                          ((>= corrections max-corrections)
+                           (error 'deferred-correction-failure :corrections corrections
+                                                               :change change))))))))
+          (values (if capacity (map '(simple-array double-float (*)) #'* capacity x) x)
+                  iterations
+                  (if boundary-outflows
+                      (* dt (loop for i below n sum (* (aref boundary-outflows i) (aref x i))))
+                      0d0)
+                  corrections))))))
+
+(defun corrected-right-hand-side (stencil b dt corrections)
+  "Return a fresh vector B_i - DT * (sum of CORRECTIONS over cell i's faces):
+the backward Euler right-hand side with the limited-minus-upwind face
+fluxes (LIMITED-CORRECTION-FLUXES) moved to it."
+  (declare (type (simple-array double-float (*)) b corrections) (type double-float dt))
+  (let ((offsets (flux-stencil-offsets stencil))
+        (rhs (copy-seq b)))
+    (declare (type (simple-array fixnum (*)) offsets))
+    (dotimes (i (length b) rhs)
+      (loop for k from (aref offsets i) below (aref offsets (1+ i))
+            do (decf (aref rhs i) (* dt (aref corrections k)))))))
+
+(defun relative-change (new old)
+  "Return max_i |NEW_i - OLD_i| / max_i |NEW_i| (0 when both are zero): how
+much an iterate moved, relative to its size."
+  (let ((change (loop for a across new for b across old maximize (abs (- a b))))
+        (scale (loop for a across new maximize (abs a))))
+    (if (zerop scale) (if (zerop change) 0d0 most-positive-double-float) (/ change scale))))
 
 (defun safe-inverse-diagonal (diagonal)
   "Return a fresh vector of 1 / DIAGONAL_i, with 1 where DIAGONAL_i is 0:
@@ -383,6 +428,8 @@ second value the largest number of CG iterations any species needed."
          (new-state (alexandria:copy-array old-state))
          (diffusivities (mechanistic-world-diffusivities world))
          (capacities (mechanistic-world-capacities world))
+         (limiter (let ((name (mechanistic-world-advection-limiter world)))
+                    (unless (eq name :upwind) (advection-limiter name))))
          (max-iterations 0))
     (loop for s below (mechanistic-world-n-species world)
           for species in (mechanistic-world-species-list world)
@@ -394,7 +441,9 @@ second value the largest number of CG iterations any species needed."
                         (advection-diffusion-column stencil dt diffusivity (state-column old-state s)
                                                     (state-column capacities s)
                                                     (mechanistic-world-face-fluxes world)
-                                                    (mechanistic-world-boundary-outflows world))
+                                                    (mechanistic-world-boundary-outflows world)
+                                                    :limiter limiter
+                                                    :geometry (mechanistic-world-advection-geometry world))
                       (setf max-iterations (max max-iterations iterations))
                       (incf (aref (mechanistic-world-exports world) s) exported)
                       (dotimes (i (length column))

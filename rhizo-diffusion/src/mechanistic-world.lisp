@@ -34,7 +34,9 @@
   (face-fluxes nil)       ; NIL (no flow) or, per stencil face, the water flux (volume per
                           ; time) out of the cell through it - see SET-FLOW-FIELD!
   (boundary-outflows nil) ; NIL or, per cell, water leaving through outer-boundary faces
-  exports)                ; per species: cumulative amount carried out with that water
+  exports                 ; per species: cumulative amount carried out with that water
+  (advection-limiter :upwind) ; face values for advection - see SET-ADVECTION-LIMITER!
+  (advection-geometry nil))   ; ADVECTION-GEOMETRY, built when a limiter first needs it
 
 (defun species-field-array (cell-index species field default valid-p what)
   "Return a fresh (array double-float (n-cells n-species)) in CELL-INDEX

@@ -437,6 +437,18 @@
    #:advection-diffusion-column
    #:safe-inverse-diagonal
 
+   ;; flux-limited (TVD) advection (Phase 5 follow-up)
+   #:+advection-limiter-names+
+   #:advection-limiter
+   #:make-advection-geometry
+   #:cell-gradients
+   #:limited-correction-fluxes
+   #:deferred-correction-failure
+   #:*deferred-correction-tolerance*
+   #:*max-deferred-corrections*
+   #:set-advection-limiter!
+   #:mechanistic-world-advection-limiter
+
    ;; flow-driven signalling: coupling and directional links (Phase 5)
    #:richards-mean-fluxes
    #:step-flow-transport!
