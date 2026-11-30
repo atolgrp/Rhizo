@@ -320,7 +320,10 @@ number of CG iterations."
 ;;; (+ v^2 dt / 2 from backward Euler), measured in the tests. With kappa
 ;;; the water content after the flow step and the fluxes of that step, a
 ;;; uniform concentration stays uniform: the water balance and the solute
-;;; balance are the same equation. Interior fluxes cancel in pairs, so the
+;;; balance are the same equation - unless roots take water, which leaves
+;;; its solute behind (flow-signalling.lisp). U's columns sum to the
+;;; outflows on the diagonal, so the matrix is an M-matrix with or without
+;;; that sink. Interior fluxes cancel in pairs, so the
 ;;; amount lost is exactly dt sum_i B_i x'_i, which the world records as an
 ;;; export.
 

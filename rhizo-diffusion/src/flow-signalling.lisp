@@ -8,10 +8,15 @@
 ;;; its flow field to the step's mean water fluxes (SET-FLOW-FIELD!), then
 ;;; takes the ordinary transport step. The transport therefore moves solute
 ;;; with exactly the water that moved: per cell, A (theta' - theta) = -dt x
-;;; (net outflow), the same equation as the solute balance at uniform
-;;; concentration. Assumed: rain carries no signal, and a cell's boundary
-;;; faces are either all inflow or all outflow (true unless one cell
-;;; touches both the top and the bottom of the domain).
+;;; (net outflow + root uptake). Without roots that is the solute balance
+;;; at uniform concentration, so a uniform concentration stays uniform.
+;;; Root uptake (root-uptake.lisp) takes water but no solute, and the
+;;; transport needs no term for it: the solute carried in with the water
+;;; stays, and its concentration rises where roots draw water (test
+;;; root-uptake-takes-water-and-leaves-the-solute). Assumed: rain carries no
+;;; signal, and a cell's boundary faces are either all inflow or all
+;;; outflow (true unless one cell touches both the top and the bottom of
+;;; the domain).
 ;;;
 ;;; Directional calling distance. With a uniform Darcy flux q (bulk form,
 ;;; signalling.lisp: amounts per soil volume, flux D_s grad c + q c on the
