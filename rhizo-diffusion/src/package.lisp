@@ -491,6 +491,7 @@
    #:edge-peclet
    #:flow-connectivity-sample
    #:rain-evaporation-schedule
+   #:daytime-transpiration-schedule
    #:connectivity-over-flow
 
    ;; parallel per-cell update (single-node, shared-memory)

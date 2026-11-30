@@ -342,3 +342,18 @@ concentration C0 in water content THETA0, no reactions."
     (is (> (funcall concentration 112) 1.01d0) "concentrated at the root")
     (is (or (funcall root-p peak) (some root-p (neighbors-of tess peak)))
         "highest at the root, cell ~a" peak)))
+
+(test daytime-transpiration-is-a-half-sine-with-the-daily-total
+  ;; zero at night, pi D / (2 L) at midday (L the day length), D over each day
+  (let* ((d (/ 2000d0 86400d0))          ; any rate; 2 mm/day in um/s
+         (tp (daytime-transpiration-schedule :daily-total (* d 86400d0))))
+    (dolist (time '(0d0 3600d0 21600d0 64800d0 75600d0))
+      (is (= 0d0 (funcall tp time)) "no transpiration at ~a s" time))
+    (is (close-to (funcall tp 43200d0) (/ (* pi d 86400d0) (* 2 43200d0)) 1d-14) "the midday peak")
+    (is (close-to (adaptive-simpson tp 21600d0 64800d0) (* d 86400d0) 1d-12) "the daily total")
+    (is (close-to (funcall tp (+ 30000d0 (* 5 86400d0))) (funcall tp 30000d0) 1d-12) "the same every day")
+    (is (close-to (funcall tp 30000d0) (funcall tp (- 86400d0 30000d0)) 1d-12) "symmetric about noon"))
+  (let ((tp (daytime-transpiration-schedule :daily-total 1d0 :sunrise 18000d0 :sunset 68400d0)))
+    (is (= 0d0 (funcall tp 17000d0)))
+    (is (plusp (funcall tp 19000d0)))
+    (is (close-to (adaptive-simpson tp 18000d0 68400d0) 1d0 1d-12))))

@@ -377,6 +377,23 @@ first RAIN-TIME of every PERIOD, then -EVAPORATION-RATE (outflow) - an
   (lambda (time)
     (if (< (mod time period) rain-time) rain-rate (- evaporation-rate))))
 
+(defun daytime-transpiration-schedule (&key daily-total (sunrise 21600d0) (sunset 64800d0) (period 86400d0))
+  "Return a periodic potential transpiration rate per unit surface, a
+function of time: a half-sine from SUNRISE to SUNSET of every PERIOD
+\(default 06:00-18:00 of a day, in s) and zero at night, peaking at
+pi D / (2 L), L = SUNSET - SUNRISE, so that each period transpires
+DAILY-TOTAL D. For :ROOT-UPTAKE's :TRANSPIRATION. A scenario shape: real
+transpiration follows radiation and vapour pressure deficit."
+  (let ((length (- sunset sunrise)))
+    (unless (< 0 sunrise sunset period)
+      (error "DAYTIME-TRANSPIRATION-SCHEDULE: need 0 < sunrise < sunset < period"))
+    (let ((peak (/ (* pi daily-total) (* 2 length))))
+      (lambda (time)
+        (let ((clock (mod time period)))
+          (if (< sunrise clock sunset)
+              (* peak (sin (/ (* pi (- clock sunrise)) length)))
+              0d0))))))
+
 (defun connectivity-over-flow (world problem state node-cells positions relation n-steps
                                sample-every threshold width height
                                &key (margin (/ width 10d0)) (advect t) richards-options observer)
