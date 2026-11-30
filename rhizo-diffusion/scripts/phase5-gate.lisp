@@ -351,11 +351,71 @@ by linear interpolation in PROFILE ((depth theta) top to bottom)."
                                        ((string-equal v "yes") '(t))
                                        ((string-equal v "no") '(nil))
                                        (t (error "RHIZO_WEATHER_ADVECT must be yes or no, not ~s" v)))))
+;;; Roots in 2d (F.3c; the defaults leave the gate's run unchanged):
+;;;   RHIZO_WEATHER_TRANSPIRATION=2  potential transpiration, mm/day as a daily total, a half-sine over
+;;;     06:00-18:00 (DAYTIME-TRANSPIRATION-SCHEDULE). The 30 cm column takes it up through the crop root
+;;;     profile of Jackson et al. (1996) with potato Feddes stress. A scenario value: 2 mm/day with the
+;;;     4 mm/day evaporation makes 6 mm/day, about the FAO-56 mid-season potato ETc (Kc 1.15; Allen et
+;;;     al. 1998, Table 12) at ET0 5.2 mm/day; the 2:1 split of E and T is a choice. Default 0: no roots.
+;;;   RHIZO_WEATHER_SIDES=column  the window's sides and bottom hold the column's pressure head at their
+;;;     depth and time (linear between column cells, the top cell's above its centre), so the window is
+;;;     a piece of the profile and can draw water sideways. Default closed: no-flux sides and the
+;;;     column's flux at the bottom, as the gate was run.
+;;;   RHIZO_WEATHER_ROOT=inert|yes  a root of radius 130 um crossing the window at its centre. Its cells
+;;;     are walls for the signal, as for the root exudate, and patches within 30 um of its surface move
+;;;     radially out to that ring, so every layout keeps 12 patches in soil. With yes it also takes
+;;;     water through its surface: the column's uptake per volume at the window's mid-depth (600 um)
+;;;     over the root length density, i.e. :SHARE b / (L_v W). Yes needs a transpiration and
+;;;     SIDES=column: a closed 1.2 mm window holds a third of a day's uptake. Default no.
+;;; Not modelled: uptake by the window's other (unresolved) roots, ~1% of the explicit root's at
+;;; 1 cm/cm^3; root growth; solute uptake (AHL is excluded, root-uptake.lisp).
+(defparameter *weather-transpiration*
+  (let ((v (uiop:getenv "RHIZO_WEATHER_TRANSPIRATION")))
+    (if v
+        (let ((x (let ((*read-default-float-format* 'double-float)) (read-from-string v))))
+          (unless (and (realp x) (>= x 0))
+            (error "RHIZO_WEATHER_TRANSPIRATION must be mm/day, at least 0, not ~s" v))
+          (float x 1d0))
+        0d0)))
+(defparameter *weather-sides*
+  (let ((v (uiop:getenv "RHIZO_WEATHER_SIDES")))
+    (cond ((or (null v) (string-equal v "closed")) :closed)
+          ((string-equal v "column") :column)
+          (t (error "RHIZO_WEATHER_SIDES must be closed or column, not ~s" v)))))
+(defparameter *weather-root*
+  (let ((v (uiop:getenv "RHIZO_WEATHER_ROOT")))
+    (cond ((or (null v) (string-equal v "no")) nil)
+          ((string-equal v "inert") :inert)
+          ((string-equal v "yes") :yes)
+          (t (error "RHIZO_WEATHER_ROOT must be no, inert or yes, not ~s" v)))))
+(when (and (eq *weather-root* :yes) (or (zerop *weather-transpiration*) (eq *weather-sides* :closed)))
+  (error "RHIZO_WEATHER_ROOT=yes needs RHIZO_WEATHER_TRANSPIRATION above 0 and RHIZO_WEATHER_SIDES=column"))
+(defparameter *crop-root-beta* 0.961d0
+  "Jackson et al. 1996, Oecologia 108:389-411, doi:10.1007/BF00333714, Table 1, crops (r2 0.82; 70% of
+roots in the top 30 cm): the root fraction above d cm is 1 - beta^d.")
+(defparameter *root-radius* 130d0
+  "um. Potato root diameters within 50 cm of the surface 0.20-0.37 mm, about 0.26 mm on average (WUR
+report on potato root characteristics under organic nitrogen treatments, edepot.wur.nl/7997; a report,
+not a journal paper).")
+(defparameter *root-length-density* 1d-8
+  "1 cm/cm^3, in um of root per um^3. Vos & Groenwold 1986, Plant Soil 94:17-33, doi:10.1007/BF02380587:
+potato root length densities 1-2 cm/cm^3 in the ridges, rarely above 1 below them; the lower value.")
+(defparameter *potato-stress* (make-feddes-stress (potato-feddes-parameters) :length-scale 1d4))
+(defun roots-suffix ()
+  "The file-name suffix of the root options: empty when all are defaults."
+  (concatenate 'string
+               (if (plusp *weather-transpiration*)
+                   (format nil "-T~a" (substitute #\p #\. (string-right-trim "." (string-right-trim "0" (format nil "~,2f" *weather-transpiration*)))))
+                   "")
+               (if (eq *weather-sides* :column) "-sides" "")
+               (case *weather-root* (:inert "-root-inert") (:yes "-root") (t ""))))
 (defparameter *weather-json*
-  (if (and (= *weather-hours* 36) (= *weather-layout* 3) (equal *weather-advect* '(t nil)))
+  (if (and (= *weather-hours* 36) (= *weather-layout* 3) (equal *weather-advect* '(t nil))
+           (string= (roots-suffix) ""))
       "flow-hysteresis"                 ; the gate run, read by the report builder
-      (format nil "flow-hysteresis-~dh-layout~d~a" *weather-hours* *weather-layout*
-              (cond ((rest *weather-advect*) "") ((first *weather-advect*) "-advect") (t "-still")))))
+      (format nil "flow-hysteresis-~dh-layout~d~a~a" *weather-hours* *weather-layout*
+              (cond ((rest *weather-advect*) "") ((first *weather-advect*) "-advect") (t "-still"))
+              (roots-suffix))))
 ;;; RHIZO_WEATHER_FRAMES=1 also records, at every sample, each cell's water content, its total
 ;;; pore-water AHL (signal), each patch's calling zone (zones: the cells where that patch's own
 ;;; signal is at least 70 nM, as hex bits packed LSB first; a link i -> j is j's cell in zone
@@ -374,14 +434,17 @@ by linear interpolation in PROFILE ((depth theta) top to bottom)."
 (format t "      production; rain 2 mm/h for 2 h a day, then evaporation 4 mm/day (surface limit -15000 cm);~%")
 (format t "      start at h = -80 cm; dt 30 s; ~d h; samples every 30 min; advection face values: ~(~a~)~%"
         *weather-hours* *advection-limiter*)
-(defun column-flux-history (soil weather h0 t-end dt depth)
-  "Run a 1 um wide column of 0.3 mm cells, 30 cm deep (free drainage), under WEATHER from head H0, and
-return (values FLUX-FN THETA-FN): the water flux into a layer DEPTH thick through its bottom (per unit
-width, piecewise constant over steps of DT) and the column's mean water content over that layer, as
-functions of time."
+(defun column-flux-history (soil weather h0 t-end dt depth &key root-uptake)
+  "Run a 1 um wide column of 0.3 mm cells, 30 cm deep (free drainage), under WEATHER from head H0, with
+the :ROOT-UPTAKE spec ROOT-UPTAKE if given, and return (values FLUX-FN THETA-FN HEAD-FN): the water flux
+into a layer DEPTH thick through its bottom (per unit width, piecewise constant over steps of DT) and the
+column's mean water content over that layer, as functions of time, and the column's pressure head at
+depth y (at most DEPTH) as a function of (y time): linear between cell centres, the top cell's above its
+centre, piecewise constant over steps."
   (let* ((dz 300d0) (n 1000) (k (round depth dz))
          (problem (make-richards-problem (make-rectangular-tessellation 1 n :dx 1d0 :dy dz) :soil soil
-                                         :boundaries `((:top :atmospheric ,weather -1.5d8) (:bottom :free-drainage))))
+                                         :boundaries `((:top :atmospheric ,weather -1.5d8) (:bottom :free-drainage))
+                                         :root-uptake root-uptake))
          (index (richards-problem-cell-index problem))
          (stencil (richards-problem-stencil problem))
          (i (cell-id->index index (1- k))) (j (cell-id->index index k))
@@ -390,28 +453,75 @@ functions of time."
          (steps (round t-end dt))
          (volumes (make-array (1+ steps) :element-type 'double-float :initial-element 0d0))
          (thetas (make-array (1+ steps) :element-type 'double-float :initial-element 0d0))
+         (head-cells (1+ (ceiling depth dz)))     ; the cells whose centres bracket depths 0 to DEPTH
+         (heads (make-array (list (1+ steps) head-cells) :element-type 'double-float :initial-element 0d0))
          (state (make-richards-state problem h0)))
-    (flet ((layer-theta (st) (/ (loop for id below k sum (aref (richards-state-water-contents st) (cell-id->index index id))) k)))
+    (flet ((layer-theta (st) (/ (loop for id below k sum (aref (richards-state-water-contents st) (cell-id->index index id))) k))
+           (record-heads (s st) (dotimes (c head-cells)
+                                  (setf (aref heads s c) (aref (richards-state-heads st) (cell-id->index index c))))))
       (setf (aref thetas 0) (layer-theta state))
+      (record-heads 0 state)
       (loop for s from 1 to steps
             do (setf state (run-richards problem state (* s dt) :dt (or (richards-state-next-dt state) 1d0) :dt-max 600d0)
                      (aref volumes s) (aref (richards-state-face-volumes state) face)
-                     (aref thetas s) (layer-theta state))))
+                     (aref thetas s) (layer-theta state))
+               (record-heads s state)))
     (flet ((slot (time) (max 1 (min steps (ceiling (- time 1d-9) dt)))))
       (values (lambda (time) (let ((s (slot time))) (- (/ (- (aref volumes s) (aref volumes (1- s))) dt))))
-              (lambda (time) (aref thetas (min steps (round time dt))))))))
+              (lambda (time) (aref thetas (min steps (round time dt))))
+              (lambda (y time)
+                (let ((s (slot time)) (u (/ (- y (* 0.5d0 dz)) dz)))
+                  (if (<= u 0d0)
+                      (aref heads s 0)
+                      (let* ((c (min (- head-cells 2) (floor u))) (w (- u c)))
+                        (+ (* (- 1d0 w) (aref heads s c)) (* w (aref heads s (1+ c))))))))))))
 (let* ((side 1200d0)
        (grid (make-nearest-seed-grid 1200 1200 1600 :seed 1))
        (tess (voronoi-grid-tessellation grid))
-       (positions (random-patch-positions 12 side side :seed *weather-layout*))
+       (centre (cons (/ side 2) (/ side 2)))
+       (distance (lambda (p) (sqrt (+ (expt (- (car p) (car centre)) 2) (expt (- (cdr p) (cdr centre)) 2)))))
+       (root-p (when *weather-root*
+                 (lambda (id) (<= (funcall distance (cell-position tess id)) *root-radius*))))
+       (layout (random-patch-positions 12 side side :seed *weather-layout*))
+       ;; patches within 30 um of the root surface move radially out to that ring (then further in
+       ;; 15 um steps until their cell is soil)
+       (positions (if (null root-p)
+                      layout
+                      (mapcar (lambda (p)
+                                (let ((d (funcall distance p)) (ring (+ *root-radius* 30d0)))
+                                  (if (>= d ring)
+                                      p
+                                      (let ((ux (if (zerop d) 1d0 (/ (- (car p) (car centre)) d)))
+                                            (uy (if (zerop d) 0d0 (/ (- (cdr p) (cdr centre)) d))))
+                                        (loop for r from ring by 15d0
+                                              for q = (cons (+ (car centre) (* r ux)) (+ (cdr centre) (* r uy)))
+                                              unless (funcall root-p (nearest-cell tess q)) return q)))))
+                              layout)))
+       (moved (loop for p in positions for q in layout count (not (eq p q))))
        (nodes (mapcar (lambda (p) (nearest-cell tess p)) positions))
        (cell-positions (mapcar (lambda (id) (cell-position tess id)) nodes))
+       (ring (when root-p
+               (remove-if-not (lambda (id) (and (not (funcall root-p id)) (some root-p (neighbors-of tess id))))
+                              (cell-ids tess))))
        (weather (rain-evaporation-schedule :rain-rate (/ 2000d0 3600d0) :rain-time 7200d0
                                            :evaporation-rate (/ 4000d0 86400d0) :period 86400d0))
+       (transpiration (when (plusp *weather-transpiration*)
+                        (daytime-transpiration-schedule :daily-total (* 1000d0 *weather-transpiration*))))
+       (column-roots (when transpiration
+                       (let ((rho (exponential-root-density *crop-root-beta* :length-scale 1d4)))
+                         (list :transpiration transpiration :stress *potato-stress*
+                               :root-density (lambda (id) (funcall rho (* (+ id 0.5d0) 300d0)))))))
+       ;; the column's normalised root density at the window's mid-depth (600 um), per um: beta^(z/1e4)
+       ;; over its integral down the 30 cm column; one root then takes b T_p / L_v
+       (window-density (* (/ (- (log *crop-root-beta*)) (* 1d4 (- 1d0 (expt *crop-root-beta* 30))))
+                          (expt *crop-root-beta* (/ 600d0 1d4))))
+       (share (/ window-density (* *root-length-density* side)))
        (column-theta nil)
-       (bottom-flux (multiple-value-bind (flux theta)
-                        (column-flux-history *loam* weather -8d5 (quick-or (* 2 3600d0) (* *weather-hours* 3600d0)) 30d0 1200d0)
-                      (setf column-theta theta)
+       (column-head nil)
+       (bottom-flux (multiple-value-bind (flux theta head)
+                        (column-flux-history *loam* weather -8d5 (quick-or (* 2 3600d0) (* *weather-hours* 3600d0)) 30d0 1200d0
+                                             :root-uptake column-roots)
+                      (setf column-theta theta column-head head)
                       flux))
        (base (loam-parameters 0.3d0))
        (parameters (with-parameter-values base
@@ -420,103 +530,162 @@ functions of time."
                        (:induced-production . 0d0))))
        (runs '())
        (frame-runs '())
-       (raster nil))
+       (raster nil)
+       (root-cells #()))
+  (unless (= (length nodes) (length (remove-duplicates nodes)))
+    (error "2d: two patches share a cell (layout seed ~d)" *weather-layout*))
+  (when (or transpiration root-p (eq *weather-sides* :column))
+    (format t "      roots: transpiration ~,2f mm/day (half-sine 06-18 h; column: Jackson et al. crops, beta ~,3f; potato~%"
+            *weather-transpiration* *crop-root-beta*)
+    (format t "      Feddes stress); window sides and bottom: ~:[closed, column flux at the bottom~;the column's heads~]; root ~(~a~)~%"
+            (eq *weather-sides* :column) (or *weather-root* "none"))
+    (when root-p
+      (format t "      root: radius ~,0f um at the window centre, ~d cells, ~d soil cells at its surface; patches moved out: ~d~%"
+              *root-radius* (count-if root-p (cell-ids tess)) (length ring) moved))
+    (when (eq *weather-root* :yes)
+      (let* ((mean-tp (/ (* 1000d0 *weather-transpiration*) 86400d0))
+             (q-mean (* share mean-tp side)))
+        (format t "      root uptake: share ~,4f of T_p W (L_v ~,1f cm/cm^3): mean ~,2f um^2/s (~,4f cm^3/cm/d), midday peak ~,2f um^2/s~%"
+                share (* *root-length-density* 1d8) q-mean (* q-mean 86400d0 1d-8) (* q-mean (/ pi 2d0) 2d0)))))
   (dolist (advect *weather-advect*)
     (let* ((world (make-tagged-ahl-world tess nodes :parameters parameters :dt 30d0 :feedback nil
                                                     :degrader-density 1d9 :producer-density 5d14))
-           (problem (make-richards-problem tess :soil *loam* :cell-index (mechanistic-world-cell-index world)
-                                                :boundaries `((:top :atmospheric ,weather -1.5d8)
-                                                              (:bottom :flux ,bottom-flux))))
+           (index (mechanistic-world-cell-index world))
+           (problem (make-richards-problem
+                     tess :soil *loam* :cell-index index
+                          :boundaries (if (eq *weather-sides* :column)
+                                          (let ((heads (list :along (lambda (point)
+                                                                      (let ((y (cdr point)))
+                                                                        (lambda (time) (funcall column-head y time)))))))
+                                            `((:top :atmospheric ,weather -1.5d8)
+                                              (:left :head ,heads) (:right :head ,heads) (:bottom :head ,heads)))
+                                          `((:top :atmospheric ,weather -1.5d8)
+                                            (:bottom :flux ,bottom-flux)))
+                          :root-uptake (when (eq *weather-root* :yes)
+                                         (list :transpiration transpiration :stress *potato-stress* :share share
+                                               :root-density (root-surface-source tess root-p 1d0)))))
            (state (make-richards-state problem -8d5))
            (balance0 (progn (set-advection-limiter! world *advection-limiter*)
                             (tagged-pool-balance world)))
            (t0 (get-internal-real-time))
-           (frames '()))
+           (frames '())
+           (ring-log (make-hash-table)))
       (when (and *weather-frames* (null raster))
+        (when root-p
+          (setf root-cells (vec (loop for id in (cell-ids tess)
+                                      when (funcall root-p id) collect (cell-id->index index id)))))
         (setf raster (let ((ids (voronoi-grid-ids grid))
-                           (index (mechanistic-world-cell-index world))
                            (cells (make-array (* 400 400))))
                        (dotimes (y 400 cells)
                          (dotimes (x 400)
                            (setf (aref cells (+ x (* 400 y)))
                                  (cell-id->index index (aref ids (1+ (* 3 x)) (1+ (* 3 y))))))))))
-      (multiple-value-bind (samples end)
-          (connectivity-over-flow world problem state nodes cell-positions :millington-quirk
-                                  (quick-or 240 (round (* *weather-hours* 3600) 30)) 60 70d0 side side :advect advect
-                                  :observer (when *weather-frames*
-                                              (lambda (sample w flow)
-                                                (push `((:time . ,(round (getf sample :time)))
-                                                        (:mean-theta . ,(getf sample :theta))
-                                                        (:theta . ,(map 'vector (lambda (x) (round (* 1000 x)))
-                                                                        (richards-state-water-contents flow)))
-                                                        (:signal . ,(map 'vector (lambda (c) (round (* 100 (log (max c 1d-3) 10))))
-                                                                         (tagged-concentration-field w)))
-                                                        (:zones . ,(vec (mapcar (lambda (zone) ; bits packed LSB first, as hex
-                                                                                  (with-output-to-string (s)
-                                                                                    (loop for b below (ceiling (length zone) 8)
-                                                                                          do (format s "~(~2,'0x~)"
-                                                                                                     (loop for i below 8
-                                                                                                           for c = (+ (* 8 b) i)
-                                                                                                           when (and (< c (length zone)) (= 1 (sbit zone c)))
-                                                                                                             sum (ash 1 i))))))
-                                                                                (tagged-zones w 70d0))))
-                                                        (:edges . ,(vec (mapcar (lambda (e) (vector (car e) (cdr e)))
-                                                                                (tagged-edges w nodes 70d0))))
-                                                        (:weak . ,(float (getf sample :largest-weak-fraction)))
-                                                        (:strong . ,(float (getf sample :largest-strong-fraction)))
-                                                        (:degree . ,(float (getf sample :mean-degree)))
-                                                        (:one-way . ,(float (getf sample :one-way-fraction))))
-                                                      frames))))
-        (declare (ignore end))
-        (push (cons advect samples) runs)
-        (when *weather-frames* (push (cons advect (reverse frames)) frame-runs))
-        (format t "~&      ~:[without advection (theta from the flow only)~;with advection~]: ~,0f s, mass balance ~,1e~%"
-                advect (/ (- (get-internal-real-time) t0) internal-time-units-per-second)
-                (/ (abs (- (tagged-pool-balance world) balance0))
-                   (max 1d-300 (species-mass world :tags-produced))))
-        ;; one gap per weather cycle after the first (day 1 starts from no signal): the samples
-        ;; from the start of day D to the start of day D+1, so both branches are in it. NIL (printed
-        ;; n/a) when they do not hold both a drying and a wetting branch (quick mode, a short last day).
-        (loop for day from 2 to (ceiling *weather-hours* 24)
-              for cycle = (remove-if-not (lambda (s) (<= (* (1- day) 86400d0) (getf s :time) (* day 86400d0)))
-                                         samples)
-              do (format t "        hysteresis gap (day ~d): mean degree ~:[n/a~;~:*~,3f~], largest weak ~:[n/a~;~:*~,3f~], one-way ~:[n/a~;~:*~,3f~]~%"
-                         day
-                         (ignore-errors (hysteresis-gap cycle :key :mean-degree))
-                         (ignore-errors (hysteresis-gap cycle :key :largest-weak-fraction))
-                         (ignore-errors (hysteresis-gap cycle :key :one-way-fraction))))
-        (format t "        window theta ~,3f-~,3f over the run~%"
-                (reduce #'min samples :key (lambda (s) (getf s :theta))) (reduce #'max samples :key (lambda (s) (getf s :theta))))
-        (format t "        time(h) theta (column) inflow(um^2/s)  weak  strong  degree  one-way  across along directed~%")
-        (dolist (s samples)
-          (when (zerop (mod (round (getf s :time)) 7200))
-            (format t "        ~5,1f  ~5,3f (~5,3f) ~10,3f   ~5,3f  ~5,3f  ~6,2f  ~6,3f    ~3a   ~3a   ~3a~%"
-                    (/ (getf s :time) 3600) (getf s :theta) (funcall column-theta (getf s :time)) (getf s :inflow)
-                    (float (getf s :largest-weak-fraction)) (float (getf s :largest-strong-fraction))
-                    (float (getf s :mean-degree)) (float (getf s :one-way-fraction))
-                    (if (getf s :spanning-across) "yes" "no") (if (getf s :spanning-along) "yes" "no")
-                    (if (getf s :spanning-along-directed) "yes" "no"))))
-        (finish-output))))
+      (flet ((area-mean (ids values)  ; area-weighted mean over cell IDS of VALUES (dense-index vector)
+               (/ (loop for id in ids sum (* (cell-area tess id) (aref values (cell-id->index index id))))
+                  (loop for id in ids sum (cell-area tess id)))))
+        (multiple-value-bind (samples end)
+            (connectivity-over-flow world problem state nodes cell-positions :millington-quirk
+                                    (quick-or 240 (round (* *weather-hours* 3600) 30)) 60 70d0 side side :advect advect
+                                    :blocked-p (or root-p (constantly nil))
+                                    :observer
+                                    (when (or ring *weather-frames*)
+                                      (lambda (sample w flow)
+                                        (when ring
+                                          (let ((signal (tagged-concentration-field w)))
+                                            (setf (gethash (round (getf sample :time)) ring-log)
+                                                  (list (area-mean ring (richards-state-water-contents flow))
+                                                        (area-mean ring signal)
+                                                        (area-mean (remove-if root-p (cell-ids tess)) signal)))))
+                                        (when *weather-frames*
+                                          (push `((:time . ,(round (getf sample :time)))
+                                                  (:mean-theta . ,(getf sample :theta))
+                                                  (:theta . ,(map 'vector (lambda (x) (round (* 1000 x)))
+                                                                  (richards-state-water-contents flow)))
+                                                  (:signal . ,(map 'vector (lambda (c) (round (* 100 (log (max c 1d-3) 10))))
+                                                                   (tagged-concentration-field w)))
+                                                  (:zones . ,(vec (mapcar (lambda (zone) ; bits packed LSB first, as hex
+                                                                            (with-output-to-string (s)
+                                                                              (loop for b below (ceiling (length zone) 8)
+                                                                                    do (format s "~(~2,'0x~)"
+                                                                                               (loop for i below 8
+                                                                                                     for c = (+ (* 8 b) i)
+                                                                                                     when (and (< c (length zone)) (= 1 (sbit zone c)))
+                                                                                                       sum (ash 1 i))))))
+                                                                          (tagged-zones w 70d0))))
+                                                  (:edges . ,(vec (mapcar (lambda (e) (vector (car e) (cdr e)))
+                                                                          (tagged-edges w nodes 70d0))))
+                                                  (:weak . ,(float (getf sample :largest-weak-fraction)))
+                                                  (:strong . ,(float (getf sample :largest-strong-fraction)))
+                                                  (:degree . ,(float (getf sample :mean-degree)))
+                                                  (:one-way . ,(float (getf sample :one-way-fraction))))
+                                                frames)))))
+          (declare (ignore end))
+          (push (list advect samples ring-log) runs)
+          (when *weather-frames* (push (cons advect (reverse frames)) frame-runs))
+          (format t "~&      ~:[without advection (theta from the flow only)~;with advection~]: ~,0f s, mass balance ~,1e~%"
+                  advect (/ (- (get-internal-real-time) t0) internal-time-units-per-second)
+                  (/ (abs (- (tagged-pool-balance world) balance0))
+                     (max 1d-300 (species-mass world :tags-produced))))
+          ;; one gap per weather cycle after the first (day 1 starts from no signal): the samples
+          ;; from the start of day D to the start of day D+1, so both branches are in it. NIL (printed
+          ;; n/a) when they do not hold both a drying and a wetting branch (quick mode, a short last day).
+          (loop for day from 2 to (ceiling *weather-hours* 24)
+                for cycle = (remove-if-not (lambda (s) (<= (* (1- day) 86400d0) (getf s :time) (* day 86400d0)))
+                                           samples)
+                do (format t "        hysteresis gap (day ~d): mean degree ~:[n/a~;~:*~,3f~], largest weak ~:[n/a~;~:*~,3f~], one-way ~:[n/a~;~:*~,3f~]~%"
+                           day
+                           (ignore-errors (hysteresis-gap cycle :key :mean-degree))
+                           (ignore-errors (hysteresis-gap cycle :key :largest-weak-fraction))
+                           (ignore-errors (hysteresis-gap cycle :key :one-way-fraction))))
+          (format t "        window theta ~,3f-~,3f over the run~%"
+                  (reduce #'min samples :key (lambda (s) (getf s :theta))) (reduce #'max samples :key (lambda (s) (getf s :theta))))
+          (format t "        time(h) theta (column) inflow(um^2/s)  weak  strong  degree  one-way  across along directed")
+          (when ring (format t "  uptake(um^2/s) theta@root AHL@root(nM) AHL mean(nM)"))
+          (terpri)
+          (dolist (s samples)
+            (when (zerop (mod (round (getf s :time)) 7200))
+              (format t "        ~5,1f  ~5,3f (~5,3f) ~10,3f   ~5,3f  ~5,3f  ~6,2f  ~6,3f    ~3a   ~3a   ~3a"
+                      (/ (getf s :time) 3600) (getf s :theta) (funcall column-theta (getf s :time)) (getf s :inflow)
+                      (float (getf s :largest-weak-fraction)) (float (getf s :largest-strong-fraction))
+                      (float (getf s :mean-degree)) (float (getf s :one-way-fraction))
+                      (if (getf s :spanning-across) "yes" "no") (if (getf s :spanning-along) "yes" "no")
+                      (if (getf s :spanning-along-directed) "yes" "no"))
+              (when ring
+                (destructuring-bind (theta-root ahl-root ahl-mean) (gethash (round (getf s :time)) ring-log)
+                  (format t "  ~10,3f      ~5,3f    ~9,2f   ~9,2f" (getf s :uptake) theta-root ahl-root ahl-mean)))
+              (terpri)))
+          (finish-output)))))
   (when *weather-frames*
     (dump-json (format nil "~a-frames" *weather-json*)
                `((:hours . ,*weather-hours*) (:layout-seed . ,*weather-layout*) (:grid-seed . 1)
                  (:side . ,side) (:threshold . 70)
                  (:raster . ((:width . 400) (:height . 400) (:pixel . 3) (:cells . ,raster)))
                  (:patches . ,(vec (mapcar (lambda (p) (vector (car p) (cdr p))) cell-positions)))
+                 (:root-cells . ,root-cells)
                  (:runs . ,(vec (loop for (advect . frames) in (reverse frame-runs)
                                       collect `((:advect . ,(if advect t :false))
                                                 (:frames . ,(vec frames)))))))))
   (dump-json *weather-json*
-             (vec (loop for (advect . samples) in runs
+             (vec (loop for (advect samples ring-log) in runs
                         collect `((:advect . ,(if advect t :false))
+                                  (:transpiration . ,*weather-transpiration*)
+                                  (:sides . ,(string-downcase (symbol-name *weather-sides*)))
+                                  (:root . ,(if *weather-root* (string-downcase (symbol-name *weather-root*)) "no"))
+                                  (:share . ,(if (eq *weather-root* :yes) share 0d0))
+                                  (:patches-moved . ,moved)
                                   (:samples . ,(vec (mapcar (lambda (s)
-                                                              `((:time . ,(getf s :time)) (:theta . ,(getf s :theta))
-                                                                (:column-theta . ,(funcall column-theta (getf s :time)))
-                                                                (:inflow . ,(getf s :inflow))
-                                                                (:weak . ,(float (getf s :largest-weak-fraction)))
-                                                                (:strong . ,(float (getf s :largest-strong-fraction)))
-                                                                (:degree . ,(float (getf s :mean-degree)))
-                                                                (:one-way . ,(float (getf s :one-way-fraction)))))
+                                                              (let ((r (gethash (round (getf s :time)) ring-log)))
+                                                                `((:time . ,(getf s :time)) (:theta . ,(getf s :theta))
+                                                                  (:column-theta . ,(funcall column-theta (getf s :time)))
+                                                                  (:inflow . ,(getf s :inflow))
+                                                                  (:uptake . ,(getf s :uptake))
+                                                                  ,@(when r `((:root-theta . ,(first r))
+                                                                              (:root-signal . ,(second r))
+                                                                              (:mean-signal . ,(third r))))
+                                                                  (:weak . ,(float (getf s :largest-weak-fraction)))
+                                                                  (:strong . ,(float (getf s :largest-strong-fraction)))
+                                                                  (:degree . ,(float (getf s :mean-degree)))
+                                                                  (:one-way . ,(float (getf s :one-way-fraction))))))
                                                             samples)))))))))
 
 (section "2e"
