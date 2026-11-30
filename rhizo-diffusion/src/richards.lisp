@@ -128,18 +128,24 @@ see the file header. ELEVATION is a function of a point."
   weights        ; (simple-array double-float (n)): b_i, with sum_i A_i b_i = 1
   transpiration  ; T_p per unit surface: a number or a function of time
   width          ; W, the length of the domain's top surface
-  stress)        ; FEDDES-STRESS
+  stress         ; FEDDES-STRESS
+  (share 1d0))   ; s: the potential uptake is s T_p W
 
 (defun make-richards-uptake (tessellation cell-index stencil spec)
   "Return the RICHARDS-UPTAKE of SPEC, a plist (:TRANSPIRATION T_p
-:ROOT-DENSITY fn :STRESS feddes-stress): T_p per unit surface (a number or a
-function of time), fn a function of a cell id giving its relative root
-density (>= 0, normalised here so sum_i A_i b_i = 1), on TESSELLATION's
-cells in CELL-INDEX order. Signals an error for a missing or invalid entry,
-no roots at all, or a tessellation without a top boundary."
-  (destructuring-bind (&key transpiration root-density stress) spec
+:ROOT-DENSITY fn :STRESS feddes-stress [:SHARE s]): T_p per unit surface (a
+number or a function of time), fn a function of a cell id giving its
+relative root density (>= 0, normalised here so sum_i A_i b_i = 1), on
+TESSELLATION's cells in CELL-INDEX order. The potential uptake is s T_p W
+\(s > 0, default 1): s below 1 for roots that meet only part of the plant's
+demand, as one root in a small window does; Feddes h3 still follows T_p.
+Signals an error for a missing or invalid entry, no roots at all, or a
+tessellation without a top boundary."
+  (destructuring-bind (&key transpiration root-density stress (share 1d0)) spec
     (unless (and transpiration (functionp root-density) (feddes-stress-p stress))
       (error "MAKE-RICHARDS-PROBLEM: :ROOT-UPTAKE needs :TRANSPIRATION, :ROOT-DENSITY (a function of a cell id) and :STRESS (a FEDDES-STRESS)"))
+    (unless (and (realp share) (plusp share))
+      (error "MAKE-RICHARDS-PROBLEM: :SHARE must be a positive number, not ~s" share))
     (let* ((areas (flux-stencil-areas stencil))
            (n (length areas))
            (density (make-array n :element-type 'double-float))
@@ -152,7 +158,8 @@ no roots at all, or a tessellation without a top boundary."
         (unless (plusp total) (error "MAKE-RICHARDS-PROBLEM: the root density is zero everywhere"))
         (unless (plusp width) (error "MAKE-RICHARDS-PROBLEM: root uptake needs a top surface"))
         (%make-richards-uptake :weights (map '(simple-array double-float (*)) (lambda (r) (/ r total)) density)
-                               :transpiration transpiration :width width :stress stress)))))
+                               :transpiration transpiration :width width :stress stress
+                               :share (float share 1d0))))))
 
 (defun make-richards-problem (tessellation &key soil soil-field boundaries cell-index
                                                 (elevation #'depth-elevation)
@@ -334,7 +341,7 @@ cell's root uptake rate (zero without roots). All fresh vectors."
         (let* ((weights (richards-uptake-weights roots))
                (stress (richards-uptake-stress roots))
                (tp (time-value (richards-uptake-transpiration roots) forcing-time))
-               (potential (* tp (richards-uptake-width roots))))
+               (potential (* (richards-uptake-share roots) tp (richards-uptake-width roots))))
           (dotimes (i n)
             (let ((w (aref weights i)))
               (when (plusp w)

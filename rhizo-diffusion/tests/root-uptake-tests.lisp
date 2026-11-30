@@ -59,16 +59,16 @@
     (is (close-to (/ (funcall density 15d4) (funcall density 5d4)) (expt 0.943d0 10)))))
 
 (defun uptake-column (n &key (root-density (constantly 1d0)) (tp (/ 0.5d0 86400d0)) boundaries
-                          (stress (potato-stress)))
+                          (stress (potato-stress)) (share 1d0))
   "Test helper: a 1 cm wide column of N 1 cm cells of sandy clay loam with
-root uptake at potential rate TP per unit surface."
+root uptake at potential rate SHARE x TP per unit surface."
   (let ((tess (make-rectangular-tessellation 1 n :dx 1d0 :dy 1d0)))
     (make-richards-problem tess :soil (van-genuchten-soil (sandy-clay-loam-parameters))
                                 :boundaries boundaries
                                 :root-uptake (list :transpiration tp
                                                    :root-density (lambda (id) (funcall root-density
                                                                                        (+ 0.5d0 id)))
-                                                   :stress stress))))
+                                                   :stress stress :share share))))
 
 (defun hydrostatic-heads (problem top-head)
   "Test helper: heads in hydrostatic equilibrium (h + z constant) with
@@ -219,3 +219,22 @@ steady state with a root of radius R0 at the centre taking Q um^2/s through its 
                                              (some root-p (neighbors-of tess id))))
                             (cell-ids tess))
                      "~a: only cells touching the root take water" label))))))
+
+(test a-share-scales-the-potential-uptake-but-not-the-stress
+  ;; :SHARE s takes s T_p W: one root's part of the plant's demand T_p (a root in the weather
+  ;; window). Feddes h3 still follows T_p itself, the plant's transpiration.
+  (let* ((tp (/ 0.3d0 86400d0))
+         (problem (uptake-column 20 :tp tp :share 0.25d0))
+         (end (run-richards problem (make-richards-state problem (hydrostatic-heads problem -150d0)) 86400d0
+                            :dt 60d0 :dt-max 1800d0)))
+    (is (close-to (richards-cumulative-uptake end) (* 0.25d0 tp 86400d0) 1d-12) "a quarter of T_p W"))
+  ;; one closed cell at -450 cm under T_p = 0.8 cm/day: h3 = P2H = -300 cm, so stressed, alpha =
+  ;; (h - h4)/(h3 - h4) = 15550/15700. Had h3 followed s T_p = 0.08 cm/day (below r2L), it would
+  ;; be P2L = -500 cm and the cell unstressed.
+  (let* ((tp (/ 0.8d0 86400d0))
+         (problem (uptake-column 1 :tp tp :share 0.1d0))
+         (end (run-richards problem (make-richards-state problem -450d0) 1d0 :dt 1d0)))
+    (is (close-to (richards-cumulative-uptake end) (* 0.1d0 tp (/ 15550d0 15700d0)) 1d-6)
+        "stressed as the plant's T_p says: uptake ~a" (richards-cumulative-uptake end)))
+  (signals error (uptake-column 3 :share 0d0))
+  (signals error (uptake-column 3 :share -0.5d0)))

@@ -4,10 +4,12 @@
 ;;; advection. Roots take water out of the soil; signal molecules stay
 ;;; behind. Uptake enters Richards' equation as a sink (richards.lisp):
 ;;;
-;;;     S_i = alpha(h_i) b_i U_p,     U_p = T_p W,
+;;;     S_i = alpha(h_i) b_i U_p,     U_p = s T_p W,
 ;;;
 ;;; per unit cell area, with T_p the potential transpiration per unit
 ;;; surface (a length per time), W the width of the domain's top surface,
+;;; s the share of that demand met by these roots (:SHARE, default 1; a
+;;; single root in a small window meets less than its width's worth),
 ;;; b_i each cell's share of the roots (sum_i A_i b_i = 1) and alpha the
 ;;; water stress response of Feddes, Kowalik & Zaradny (1978, Simulation of
 ;;; Field Water Use and Crop Yield, Pudoc, Wageningen) as implemented in
