@@ -136,6 +136,34 @@ heads at the y values in POINTS."
         "1e-3 cm/s over 1 cm for 2 h adds 7.2 cm^2")
     (is (< (abs (- (richards-cumulative-inflow end) 7.2d0)) 1d-10))))
 
+(test time-dependent-boundaries-are-taken-at-the-step-midpoint
+  ;; A flux that switches on at a step boundary must not act in the step
+  ;; ending there. Evaluated at the end time it did, and where the end time
+  ;; rounds (a decimal grid, or sub-steps summed inside a call) the side of
+  ;; the switch was left to the rounding: the weather run's window took one
+  ;; rain step more than its column on two days of seven.
+  (flet ((inflows (on off call-dt max-dt times)
+           (let* ((problem (make-richards-problem (make-rectangular-tessellation 1 10 :dy 2d0)
+                                                  :soil (van-genuchten-soil (celia-sand-parameters))
+                                                  :boundaries `((:top :flux ,(lambda (time)
+                                                                               (if (and (>= time on) (< time off))
+                                                                                   1d-4 0d0))))))
+                  (state (make-richards-state problem -500d0)))
+             (loop for s from 1 to (round (car (last times)) call-dt)
+                   for t-end = (* s call-dt)
+                   do (setf state (run-richards problem state t-end :dt max-dt :dt-max max-dt))
+                   when (find s times :key (lambda (time) (round time call-dt)))
+                     collect (richards-cumulative-inflow state)))))
+    (loop for (call-dt max-dt) in '((30d0 30d0) (30d0 7d0))
+          do (destructuring-bind (at-on at-off later) (inflows 600d0 720d0 call-dt max-dt '(600d0 720d0 1200d0))
+               (is (= 0d0 at-on) "steps of ~a s within calls of ~a s: inflow ~a before the switch" max-dt call-dt at-on)
+               (is (< (abs (- at-off 0.012d0)) 1d-15) "120 s of 1e-4 cm/s: ~a" at-off)
+               (is (= at-off later) "nothing after the switch off")))
+    ;; decimal grid: (* 3 0.1d0) is 0.30000000000000004, past the switch at 0.3
+    (destructuring-bind (at-on later) (inflows 0.3d0 0.6d0 0.1d0 0.1d0 '(0.3d0 1d0))
+      (is (= 0d0 at-on) "decimal grid: inflow ~a before the switch" at-on)
+      (is (< (abs (- later 3d-5)) 1d-18) "0.3 s of 1e-4 cm/s: ~a" later))))
+
 (test atmospheric-boundary-limits-evaporation-from-dry-soil
   ;; demand 1e-4 cm/s; a dry sand cannot supply it with the surface at -1e4 cm
   (let* ((soil (van-genuchten-soil (celia-sand-parameters)))

@@ -33,6 +33,15 @@
 ;;; h and q are numbers or functions of time. Elevation is a function of a
 ;;; point; by default -y, since y grows downward (depth).
 ;;;
+;;; A function of time (a boundary value, the potential transpiration) is
+;;; taken at the midpoint of each step, while the soil state is the step's
+;;; end state (backward Euler). The midpoint rule integrates a smooth forcing
+;;; to second order, and a schedule that switches on step boundaries (the
+;;; weather of scripts/phase5-gate.lisp) is then sampled half a step from
+;;; every switch. At the end time it was sampled at the switch itself, where
+;;; the rounding of the end time chose the side: in a week-long weather run
+;;; the window took one rain step more than its column on two days of seven.
+;;;
 ;;; Root water uptake (:ROOT-UPTAKE, root-uptake.lisp) adds A_i S_i(h_i) to
 ;;; R_i: a Feddes sink, counted per cell so the water balance closes
 ;;; (RICHARDS-NET-INFLOW).
@@ -243,10 +252,12 @@ cell, of SOIL at head H-I (K-I, DK-I, elevation Z-I) - see the file header."
                    ((> potential high) (values high d-high))
                    (t (values potential 0d0))))))))))
 
-(defun richards-system (problem h h-old theta-old dt time)
+(defun richards-system (problem h h-old theta-old dt forcing-time)
   "Return (values RESIDUAL DIAGONAL OFF-DIAGONAL FACE-FLUXES
-BOUNDARY-FLUXES UPTAKE) of PROBLEM's backward Euler step of DT ending at
-TIME, at heads H, from heads H-OLD with water contents THETA-OLD: the
+BOUNDARY-FLUXES UPTAKE) of PROBLEM's backward Euler step of DT, with the
+functions of time (boundary values, transpiration) taken at FORCING-TIME
+(RICHARDS-STEP passes the step's midpoint; file header), at heads H, from
+heads H-OLD with water contents THETA-OLD: the
 residual R of the file header (plus each cell's root uptake A_i S_i), the
 Jacobian dR/dh as a CSR matrix on the problem's stencil
 (APPLY-CSR-MATRIX), the volumetric flux out of each cell through each
@@ -301,7 +312,7 @@ cell's root uptake rate (zero without roots). All fresh vectors."
     (dolist (boundary (richards-problem-boundaries problem))
       (let ((i (richards-boundary-cell boundary)))
         (multiple-value-bind (inflow d-inflow)
-            (boundary-inflow face-mean boundary time (svref soils i)
+            (boundary-inflow face-mean boundary forcing-time (svref soils i)
                              (aref h i) (aref k i) (aref dk i) (aref z i))
           (decf (aref residual i) inflow)
           (decf (aref diagonal i) d-inflow)
@@ -310,7 +321,7 @@ cell's root uptake rate (zero without roots). All fresh vectors."
       (when roots
         (let* ((weights (richards-uptake-weights roots))
                (stress (richards-uptake-stress roots))
-               (tp (time-value (richards-uptake-transpiration roots) time))
+               (tp (time-value (richards-uptake-transpiration roots) forcing-time))
                (potential (* tp (richards-uptake-width roots))))
           (dotimes (i n)
             (let ((w (aref weights i)))
@@ -337,7 +348,8 @@ reach its tolerance; RUN-RICHARDS retries with a smaller step."))
                                             (linear-tolerance 1d-10))
   "Return (values NEW-STATE ITERATIONS): STATE advanced by one backward
 Euler step of DT under PROBLEM, solved by Newton's method until max_i
-|R_i| DT / A_i <= TOLERANCE (a water-content error per cell). NEW-STATE is
+|R_i| DT / A_i <= TOLERANCE (a water-content error per cell), with the
+functions of time taken at the step's midpoint (file header). NEW-STATE is
 fresh; its face and boundary volumes include this step's fluxes. Signals
 RICHARDS-NONCONVERGENCE after MAX-ITERATIONS Newton iterations;
 LINEAR-SOLVER-FAILURE and arithmetic errors pass through."
@@ -347,10 +359,11 @@ LINEAR-SOLVER-FAILURE and arithmetic errors pass through."
          (h-old (richards-state-heads state))
          (theta-old (richards-state-water-contents state))
          (time (+ (richards-state-time state) dt))
+         (midpoint (+ (richards-state-time state) (* 0.5d0 dt)))
          (h (copy-seq h-old)))
     (loop for iteration from 0
           do (multiple-value-bind (residual diagonal off face-fluxes boundary-fluxes uptake)
-                 (richards-system problem h h-old theta-old dt time)
+                 (richards-system problem h h-old theta-old dt midpoint)
                (let ((err (loop for i below n
                                 maximize (abs (/ (* dt (aref residual i)) (aref areas i))))))
                  (when (<= err tolerance)
