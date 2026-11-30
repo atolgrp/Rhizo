@@ -396,11 +396,14 @@ transpiration follows radiation and vapour pressure deficit."
 
 (defun connectivity-over-flow (world problem state node-cells positions relation n-steps
                                sample-every threshold width height
-                               &key (margin (/ width 10d0)) (advect t) richards-options observer)
+                               &key (margin (/ width 10d0)) (advect t) richards-options observer
+                                    (blocked-p (constantly nil)))
   "Run the tagged WORLD for N-STEPS with Richards flow (PROBLEM from STATE;
-RUN-WITH-FLOW!, ADVECT as for STEP-FLOW-TRANSPORT!) and every SAMPLE-EVERY
-steps record the plist :TIME, :THETA (area-mean water content), :INFLOW
-\(mean boundary inflow rate over the interval, volume per time) and the
+RUN-WITH-FLOW!, ADVECT and BLOCKED-P - cells closed to the signal, such as
+a root's - as for STEP-FLOW-TRANSPORT!) and every SAMPLE-EVERY steps record
+the plist :TIME, :THETA (area-mean water content), :INFLOW (mean boundary
+inflow rate over the interval, volume per time), :UPTAKE (mean root uptake
+rate over the interval; 0 without roots) and the
 FLOW-GRAPH-CONNECTIVITY of the TAGGED-EDGES (THRESHOLD) among the patches in
 NODE-CELLS at POSITIONS on WIDTH x HEIGHT. RELATION is a relative-
 diffusivity function, or a name resolved with the porosity of the problem's
@@ -418,7 +421,7 @@ FINAL-STATE). Mutates WORLD."
     (values (loop for done from sample-every to n-steps by sample-every
                   collect (let ((before state) (sample nil))
                             (setf state (run-with-flow! world problem state sample-every xi
-                                                        :advect advect
+                                                        :advect advect :blocked-p blocked-p
                                                         :richards-options richards-options))
                             (setf sample
                                   (list* :time (richards-state-time state)
@@ -428,6 +431,9 @@ FINAL-STATE). Mutates WORLD."
                                                    total-area)
                                          :inflow (/ (- (richards-cumulative-inflow state)
                                                        (richards-cumulative-inflow before))
+                                                    (- (richards-state-time state) (richards-state-time before)))
+                                         :uptake (/ (- (richards-cumulative-uptake state)
+                                                       (richards-cumulative-uptake before))
                                                     (- (richards-state-time state) (richards-state-time before)))
                                          (flow-graph-connectivity positions
                                                                   (tagged-edges world node-cells threshold)

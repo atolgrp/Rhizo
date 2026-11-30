@@ -279,6 +279,7 @@ concentration C0 in water content THETA0, no reactions."
           (is (= 600d0 (richards-state-time end)))
           (is (every (lambda (s) (and (getf s :time) (getf s :theta) (getf s :one-way-fraction)))
                      samples))
+          (is (every (lambda (s) (= 0d0 (getf s :uptake))) samples) "no roots, no uptake")
           (is (< (abs (- (tagged-pool-balance world) balance0))
                  (* 1d-9 (max 1d0 (species-mass world :tags-produced))))
               "advect ~a: tagged balance incl. exports" advect)
@@ -357,3 +358,32 @@ concentration C0 in water content THETA0, no reactions."
     (is (= 0d0 (funcall tp 17000d0)))
     (is (plusp (funcall tp 19000d0)))
     (is (close-to (adaptive-simpson tp 18000d0 68400d0) 1d0 1d-12))))
+
+(test connectivity-over-flow-blocks-root-cells-and-reports-uptake
+  ;; a root in cells 27, 28, 35, 36 (the centre of an 8 x 8 grid of 25 um cells, horizontal):
+  ;; BLOCKED-P makes them walls for the signal, and each sample reports the mean root uptake rate
+  (let* ((soil (um-loam))
+         (tess (make-rectangular-tessellation 8 8 :dx 25d0 :dy 25d0))
+         (root-p (lambda (id) (member id '(27 28 35 36))))
+         (nodes '(9 14 49 54))
+         (positions (mapcar (lambda (id) (cell-position tess id)) nodes))
+         (parameters (flow-soil-parameters (ahl-literature-parameters) soil 0.3d0))
+         (world (make-tagged-ahl-world tess nodes :parameters parameters :dt 20d0
+                                                  :degrader-density 1d9 :producer-density 5d14))
+         (index (mechanistic-world-cell-index world))
+         (tp 1d-3)                                   ; um/s per unit surface; W = 200 um, s = 0.05
+         (problem (make-richards-problem tess :soil soil :cell-index index :elevation (constantly 0d0)
+                                              :root-uptake (list :transpiration tp :share 0.05d0
+                                                                 :root-density (root-surface-source tess root-p 1d0)
+                                                                 :stress (make-feddes-stress (potato-feddes-parameters)
+                                                                                             :length-scale 1d4)))))
+    (multiple-value-bind (samples end)
+        (connectivity-over-flow world problem (make-richards-state problem -3d5) nodes positions
+                                :millington-quirk 30 10 70d0 200d0 200d0 :advect nil :blocked-p root-p)
+      (declare (ignore end))
+      (is (every (lambda (s) (close-to (getf s :uptake) (* 0.05d0 tp 200d0) 1d-9)) samples)
+          "unstressed: s T_p W, ~a" (mapcar (lambda (s) (getf s :uptake)) samples))
+      (let ((column (gethash (tag-name 0) (mechanistic-world-species-index world))))
+        (is (every (lambda (id) (zerop (aref (mechanistic-world-state world) (cell-id->index index id) column)))
+                   '(27 28 35 36))
+            "no signal enters the root")))))
