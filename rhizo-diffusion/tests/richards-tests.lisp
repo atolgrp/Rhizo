@@ -215,3 +215,44 @@ heads at the y values in POINTS."
     ;; y down: the top face is at y = 0 (elevation 0), the bottom at y = 40
     (is (every #'= '(0d0 -40d0) (sort (mapcar #'richards-boundary-elevation faces) #'>)))
     (is (every (lambda (f) (= 5d0 (richards-boundary-distance f))) faces))))
+
+(test boundary-values-can-vary-along-a-side
+  ;; (:along fn) gives each boundary face the value fn returns at the face's point: a number or a
+  ;; function of time. Cells 10 cm square, Celia sand, cm and s.
+  (let* ((soil (celia-sand))
+         (tess (make-rectangular-tessellation 3 5 :dx 10d0 :dy 10d0))
+         (hydrostatic (lambda (point) (+ -200d0 (cdr point)))))   ; h + z = -200 everywhere (z = -y)
+    (flet ((problem (side-head) (make-richards-problem tess :soil soil
+                                                          :boundaries `((:left :head ,side-head)
+                                                                        (:right :head ,side-head))))
+           (moved (state) (richards-cumulative-inflow state)))
+      ;; at rest with hydrostatic side heads, which vary with depth; a single side head does not
+      (let* ((p (problem (list :along hydrostatic)))
+             (end (run-richards p (make-richards-state p (lambda (id) (funcall hydrostatic (cell-position tess id))))
+                                86400d0 :dt 600d0)))
+        (is (< (abs (moved end)) 1d-9) "hydrostatic sides: no flow")
+        (let ((index (richards-problem-cell-index p)))
+          (is (< (loop for id in (cell-ids tess)
+                       maximize (abs (- (aref (richards-state-heads end) (cell-id->index index id))
+                                        (funcall hydrostatic (cell-position tess id)))))
+                 1d-9)
+              "and the heads stay put")))
+      (let* ((p (problem -175d0))
+             (end (run-richards p (make-richards-state p (lambda (id) (funcall hydrostatic (cell-position tess id))))
+                                86400d0 :dt 600d0)))
+        (is (> (abs (moved end)) 1d-3) "one head for the whole side: water moves"))
+      ;; an along value that is a function of time
+      (let* ((p (problem (list :along (lambda (point) (lambda (time) (if (< time 3600d0)
+                                                                         (funcall hydrostatic point)
+                                                                         (+ 50d0 (funcall hydrostatic point))))))))
+             (start (make-richards-state p (lambda (id) (funcall hydrostatic (cell-position tess id)))))
+             (before (run-richards p start 3600d0 :dt 600d0))
+             (after (run-richards p before 7200d0 :dt 600d0)))
+        (is (< (abs (richards-cumulative-inflow before)) 1d-9) "still before the switch")
+        (is (> (richards-cumulative-inflow after) 1d-3) "wetter sides after it")))
+    ;; a flux along the top: rain on the left third only (faces at x = 5, 15, 25 cm)
+    (let* ((p (make-richards-problem tess :soil soil
+                                          :boundaries `((:top :flux (:along ,(lambda (point) (if (< (car point) 10d0) 1d-4 0d0)))))))
+           (end (run-richards p (make-richards-state p -200d0) 100d0 :dt 10d0)))
+      (is (< (abs (- (richards-cumulative-inflow end) 0.1d0)) 1d-14) "1e-4 cm/s over one 10 cm face for 100 s"))
+    (signals error (make-richards-problem tess :soil soil :boundaries '((:left :head (:along -100d0)))))))

@@ -30,8 +30,11 @@
 ;;;                        flux q, unless the soil cannot deliver it with the
 ;;;                        surface at h-min (evaporation) or take it in with
 ;;;                        the surface at 0 (infiltration; excess runs off)
-;;; h and q are numbers or functions of time. Elevation is a function of a
-;;; point; by default -y, since y grows downward (depth).
+;;; h and q are numbers or functions of time, or (:ALONG fn) for values
+;;; that vary along the side: fn of the face point (x . y) gives that
+;;; face's number or function of time - heads that follow a profile down a
+;;; side, rain on part of the surface. Elevation is a function of a point;
+;;; by default -y, since y grows downward (depth).
 ;;;
 ;;; A function of time (a boundary value, the potential transpiration) is
 ;;; taken at the midpoint of each step, while the soil state is the step's
@@ -76,6 +79,17 @@ otherwise, as a double-float."
       (:left (cons (- x distance) y))
       (:right (cons (+ x distance) y)))))
 
+(defun boundary-face-value (argument point)
+  "Return the value of the boundary ARGUMENT at the face POINT: what FN
+returns at POINT for (:ALONG fn), ARGUMENT itself otherwise. Either way a
+number or a function of time."
+  (if (and (consp argument) (eq (first argument) :along))
+      (let ((fn (second argument)))
+        (unless (functionp fn)
+          (error "RICHARDS boundary: (:ALONG fn) needs a function of a face point, not ~s" fn))
+        (funcall fn point))
+      argument))
+
 (defun make-richards-boundaries (tessellation cell-index spec elevation)
   "Return a fresh list of RICHARDS-BOUNDARY, one per boundary face of
 TESSELLATION on the side named by SPEC, a list (side kind . arguments) -
@@ -89,16 +103,14 @@ see the file header. ELEVATION is a function of a point."
         (error "RICHARDS boundary: free drainage is a bottom condition, not ~s" side))
       (mapcar (lambda (face)
                 (destructuring-bind (id length distance) face
-                  (%make-richards-boundary
-                   :cell (cell-id->index cell-index id)
-                   :length (float length 1d0) :distance (float distance 1d0)
-                   :elevation (float (funcall elevation
-                                              (boundary-point (cell-position tessellation id)
-                                                              side distance))
-                                     1d0)
-                   :kind kind
-                   :value (if arguments (first arguments) 0d0)
-                   :limit (if (eq kind :atmospheric) (float (second arguments) 1d0) 0d0))))
+                  (let ((point (boundary-point (cell-position tessellation id) side distance)))
+                    (%make-richards-boundary
+                     :cell (cell-id->index cell-index id)
+                     :length (float length 1d0) :distance (float distance 1d0)
+                     :elevation (float (funcall elevation point) 1d0)
+                     :kind kind
+                     :value (if arguments (boundary-face-value (first arguments) point) 0d0)
+                     :limit (if (eq kind :atmospheric) (float (second arguments) 1d0) 0d0)))))
               (boundary-faces tessellation side)))))
 
 (defstruct (richards-problem (:constructor %make-richards-problem))
