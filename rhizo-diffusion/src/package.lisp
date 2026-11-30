@@ -366,6 +366,8 @@
    #:vg-conductivity
    #:vg-conductivity-derivative
    #:vg-head
+   #:adaptive-simpson
+   #:matric-flux-potential
    #:celia-sand-parameters
    #:sandy-clay-loam-parameters
    #:van-genuchten-soil

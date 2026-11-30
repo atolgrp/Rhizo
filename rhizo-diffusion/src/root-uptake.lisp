@@ -29,6 +29,19 @@
 ;;; doi:10.1007/BF00333714): the fraction of roots above depth d (cm) is
 ;;; Y = 1 - beta^d, so the density is -ln(beta) beta^d per cm.
 ;;;
+;;; A root inside the domain - cells satisfying a predicate ROOT-P, as for
+;;; the root exudate (signalling.lisp) - takes water through its surface:
+;;; pass (ROOT-SURFACE-SOURCE tessellation root-p 1) as the root density.
+;;; Each soil cell touching the root then gets the share of its faces with
+;;; the root, a uniform uptake flux per unit root surface (the prescribed
+;;; flux at the root radius of single-root models), and root cells take
+;;; nothing. Checked in the tests against the steady radial solution of
+;;; the matric flux potential (soil-hydraulics.lisp): slope of Phi against
+;;; ln r within 0.06% (rectangular cells) and 0.34% (nearest-seed, 1600
+;;; cells) of Q / 2 pi. Root cells are still soil to Richards' equation, so
+;;; water can pass through them; with no sink inside, their own water only
+;;; follows the heads around them.
+;;;
 ;;; Assumed: uptake takes no solute (the plant excludes AHL); roots do not
 ;;; grow during a run; no osmotic stress.
 

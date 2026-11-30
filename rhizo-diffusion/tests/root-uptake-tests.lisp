@@ -146,3 +146,76 @@ TOP-HEAD at the top face, cell by cell in PROBLEM's cell-index order."
   (let ((problem (make-richards-problem (make-rectangular-tessellation 1 2)
                                         :soil (van-genuchten-soil (sandy-clay-loam-parameters)))))
     (is (= 0d0 (richards-cumulative-uptake (make-richards-state problem -100d0))) "no roots, no uptake")))
+
+;;; A root inside the domain: uptake through the root surface, the faces
+;;; between root cells and soil (ROOT-SURFACE-SOURCE's weights), as single-
+;;; root models prescribe a flux at the root radius.
+
+(defun log-slope (points)
+  "Least-squares slope of the CDRs against the logs of the CARs of POINTS."
+  (let* ((n (length points))
+         (mx (/ (loop for (r . y) in points sum (log r)) n))
+         (my (/ (loop for (r . y) in points sum y) n)))
+    (/ (loop for (r . y) in points sum (* (- (log r) mx) (- y my)))
+       (loop for (r . y) in points sum (expt (- (log r) mx) 2)))))
+
+(defun steady-root-flow (tessellation q &key (side 1200d0) (r0 90d0) (hb -1d6) (t-end 3000d0))
+  "Run flow on a horizontal SIDE x SIDE um plane of sandy clay loam, heads HB on all four sides, to
+steady state with a root of radius R0 at the centre taking Q um^2/s through its surface; return
+\(values PROBLEM BEFORE AFTER ROOT-P DISTANCE): states T-END apart after T-END."
+  (let* ((loam (van-genuchten-soil (sandy-clay-loam-parameters) :length-scale 1d4))
+         (c (/ side 2))
+         (distance (lambda (id) (let ((p (cell-position tessellation id)))
+                                  (sqrt (+ (expt (- (car p) c) 2) (expt (- (cdr p) c) 2))))))
+         (root-p (lambda (id) (<= (funcall distance id) r0)))
+         (problem (make-richards-problem tessellation :soil loam :elevation (constantly 0d0)
+                                                      :boundaries (mapcar (lambda (s) (list s :head hb))
+                                                                          '(:top :bottom :left :right))
+                                                      :root-uptake (list :transpiration (/ q side)
+                                                                         :root-density (root-surface-source
+                                                                                        tessellation root-p 1d0)
+                                                                         :stress (potato-stress :length-scale 1d4))))
+         (before (run-richards problem (make-richards-state problem hb) t-end :dt 1d0))
+         (after (run-richards problem before (* 2 t-end) :dt (or (richards-state-next-dt before) 1d0))))
+    (values problem before after root-p distance)))
+
+(test steady-uptake-by-a-root-follows-the-matric-flux-potential-log-law
+  ;; Steady flow on a horizontal plane obeys Laplace's equation for the matric flux potential
+  ;; Phi = int K dh (q = -grad Phi), so outside a root taking Q per unit length, Phi(r) = a + Q/(2 pi)
+  ;; ln r (Gardner 1960; de Jong van Lier et al. 2008). Q = 1000 um^2/s pulls the head from -100 cm
+  ;; to about -140 cm at the root, where K is a third of its boundary value, so the nonlinearity is
+  ;; exercised; the potato h3 is -300 cm, so uptake is unstressed. Fit over 150-400 um.
+  ;; Measured: slope -0.06% (rectangular, 30 um cells), -0.34% (nearest-seed, 1600 cells).
+  (let ((q 1000d0) (hb -1d6))
+    (loop for (label tess tolerance) in `(("rectangular" ,(make-rectangular-tessellation 40 40 :dx 30d0 :dy 30d0) 0.005d0)
+                                          ("nearest-seed" ,(voronoi-grid-tessellation
+                                                            (make-nearest-seed-grid 1200 1200 1600 :seed 1))
+                                           0.015d0))
+          do (multiple-value-bind (problem before after root-p distance) (steady-root-flow tess q :hb hb)
+               (let* ((index (richards-problem-cell-index problem))
+                      (span (- (richards-state-time after) (richards-state-time before)))
+                      (loam (svref (richards-problem-soils problem) 0))
+                      (heads (richards-state-heads after))
+                      (taken (richards-state-uptake-volumes after))
+                      (points (loop for id in (cell-ids tess)
+                                    for r = (funcall distance id)
+                                    when (<= 150d0 r 400d0)
+                                      collect (cons r (matric-flux-potential
+                                                       loam hb (aref heads (cell-id->index index id))))))
+                      (slope (log-slope points)))
+                 (is (close-to (/ (- (richards-cumulative-uptake after) (richards-cumulative-uptake before)) span)
+                               q 1d-9)
+                     "~a: unstressed uptake is Q" label)
+                 (is (close-to (/ (- (richards-cumulative-inflow after) (richards-cumulative-inflow before)) span)
+                               q 1d-6)
+                     "~a: steady: the boundary supplies Q" label)
+                 (is (< (abs (- (/ slope (/ q (* 2 pi))) 1)) tolerance)
+                     "~a: log-law slope ~,4f vs Q/2pi ~,4f" label slope (/ q (* 2 pi)))
+                 (is (every (lambda (id) (or (not (funcall root-p id))
+                                             (zerop (aref taken (cell-id->index index id)))))
+                            (cell-ids tess))
+                     "~a: root cells take nothing themselves" label)
+                 (is (every (lambda (id) (or (zerop (aref taken (cell-id->index index id)))
+                                             (some root-p (neighbors-of tess id))))
+                            (cell-ids tess))
+                     "~a: only cells touching the root take water" label))))))

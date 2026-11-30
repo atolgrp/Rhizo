@@ -117,6 +117,73 @@ head gives THETA."
                (- (/ (expt (- (expt se (/ -1d0 (vg-m soil))) 1d0) (/ 1d0 (van-genuchten-n soil)))
                      (van-genuchten-alpha soil))))))))
 
+;;; The matric flux potential Phi = int K dh (the Kirchhoff transform;
+;;; Gardner 1960, Soil Sci 89(2):63-73, doi:10.1097/00010694-196002000-00001).
+;;; Without gravity Darcy's law becomes q = -grad Phi, so steady flow obeys
+;;; Laplace's equation for Phi: around a root taking Q per unit length in a
+;;; plane, Phi(r) = a + Q/(2 pi) ln r. That is the check on root water
+;;; uptake in the tests, and the bound on what a soil can deliver to a root
+;;; (de Jong van Lier, van Dam, Metselaar, de Jong & Duijnisveld 2008, Vadose
+;;; Zone J 7(3):1065-1078, doi:10.2136/vzj2007.0083). Quadrature: Kuncir
+;;; 1962, Commun ACM 5(6):347, doi:10.1145/367766.368179; Lyness 1969, J ACM
+;;; 16(3):483-495, doi:10.1145/321526.321537.
+
+(defun adaptive-simpson (f a b &key (tolerance 1d-12) (min-depth 4) (max-depth 50))
+  "Return int_A^B F(x) dx by adaptive Simpson quadrature (Kuncir 1962;
+Lyness 1969): an interval is halved until the sum of its halves' Simpson
+estimates agrees with its own within 15 times its share of TOLERANCE
+\(absolute), the difference then being added as a Richardson correction.
+At least MIN-DEPTH halvings everywhere (so a peak cannot hide between the
+first samples), at most MAX-DEPTH. Exact for cubics; B < A gives the
+negative of the integral from B to A."
+  (labels ((simpson (a b fa fm fb) (* (/ (- b a) 6d0) (+ fa (* 4d0 fm) fb)))
+           (refine (a b fa fm fb whole tolerance depth)
+             (let* ((m (/ (+ a b) 2d0))
+                    (flm (funcall f (/ (+ a m) 2d0))) (frm (funcall f (/ (+ m b) 2d0)))
+                    (left (simpson a m fa flm fm)) (right (simpson m b fm frm fb))
+                    (difference (- (+ left right) whole)))
+               (if (or (>= depth max-depth)
+                       (and (>= depth min-depth) (<= (abs difference) (* 15d0 tolerance))))
+                   (+ left right (/ difference 15d0))
+                   (+ (refine a m fa flm fm left (/ tolerance 2d0) (1+ depth))
+                      (refine m b fm frm fb right (/ tolerance 2d0) (1+ depth)))))))
+    (cond ((= a b) 0d0)
+          ((< b a) (- (adaptive-simpson f b a :tolerance tolerance :min-depth min-depth
+                                              :max-depth max-depth)))
+          (t (let* ((a (float a 1d0)) (b (float b 1d0))
+                    (fa (float (funcall f a) 1d0)) (fb (float (funcall f b) 1d0))
+                    (fm (float (funcall f (/ (+ a b) 2d0)) 1d0)))
+               (refine a b fa fm fb (simpson a b fa fm fb) tolerance 0))))))
+
+(defun unsaturated-flux-potential (soil a b)
+  "Return int_A^B K dh for SOIL with A < B <= 0, to about 1e-12 of the
+result: adaptive Simpson in u = ln|h| (dh = h du), where the integrand
+K |h| is smooth across the decades of head. Above |h| = 1e-16 |A| (B = 0)
+K is taken as Ks."
+  (let* ((u-high (log (- a)))
+         (u-low (if (< b 0) (log (- b)) (- u-high 37d0)))
+         (tail (if (< b 0) 0d0 (* (van-genuchten-ks soil) (exp u-low))))
+         (integrand (lambda (u) (let ((magnitude (exp u)))
+                                  (* (vg-conductivity soil (- magnitude)) magnitude))))
+         ;; first pass to the scale of Ks |A|, a bound on the integral; then to 1e-12 of it
+         (rough (adaptive-simpson integrand u-low u-high
+                                  :tolerance (* 1d-6 (van-genuchten-ks soil) (- a)))))
+    (+ tail (adaptive-simpson integrand u-low u-high
+                              :tolerance (max (* 1d-12 (abs rough)) least-positive-normalized-double-float)))))
+
+(defun matric-flux-potential (soil h1 h2)
+  "Return the matric flux potential difference int_H1^H2 K(h) dh of SOIL
+\(length^2 / time; see above): Ks per unit head at and above h = 0, the
+Mualem conductivity integrated numerically below
+\(UNSATURATED-FLUX-POTENTIAL). Negative when H2 < H1."
+  (if (> h1 h2)
+      (- (matric-flux-potential soil h2 h1))
+      (let ((saturated (* (van-genuchten-ks soil) (- (max h2 0d0) (max h1 0d0))))
+            (a (min h1 0d0)) (b (min h2 0d0)))
+        (if (< a b)
+            (+ saturated (unsaturated-flux-potential soil (float a 1d0) (float b 1d0)))
+            saturated))))
+
 ;;; Parameter sets (cm, s).
 
 (defun celia-sand-parameters ()
