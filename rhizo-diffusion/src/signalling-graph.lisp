@@ -218,21 +218,26 @@ list of (theta . value) sorted by theta; the end values outside it."
         finally (return (if (< theta (car (first points))) (cdr (first points))
                             (cdr (car (last points)))))))
 
-(defun hysteresis-gap (samples &key (key :largest-weak-fraction) (levels 20))
+(defun hysteresis-gap (samples &key (key :largest-weak-fraction) (levels 20)
+                                     (wetting-p (constantly t)))
   "Return the mean absolute difference in KEY between the drying and the
 wetting branches of SAMPLES (plists with :THETA, in time order), over
 LEVELS water contents spread across the range both branches cover. A
 segment between two samples belongs to the drying branch when theta falls
-along it, to the wetting branch when it rises. Zero when both branches
-follow the same path."
+along it, to the wetting branch when it rises and (WETTING-P S0 S1) is
+true; a rise it rejects is in neither branch (default: every rise is
+wetting). A weather run passes 'rain falls along it', so that a small
+refill between rains - as when root uptake stops at dusk - is not taken
+for wetting. Zero when both branches follow the same path."
   (let ((drying '()) (wetting '()))
     (loop for (s0 s1) on samples
           while s1
           for t0 = (getf s0 :theta) and t1 = (getf s1 :theta)
           do (cond ((< t1 t0) (push (cons t0 (getf s0 key)) drying)
                               (push (cons t1 (getf s1 key)) drying))
-                   ((> t1 t0) (push (cons t0 (getf s0 key)) wetting)
-                              (push (cons t1 (getf s1 key)) wetting))))
+                   ((and (> t1 t0) (funcall wetting-p s0 s1))
+                    (push (cons t0 (getf s0 key)) wetting)
+                    (push (cons t1 (getf s1 key)) wetting))))
     (let* ((drying (sort drying #'< :key #'car))
            (wetting (sort wetting #'< :key #'car))
            (lo (max (car (first drying)) (car (first wetting))))

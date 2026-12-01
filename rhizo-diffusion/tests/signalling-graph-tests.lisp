@@ -178,6 +178,22 @@ Millington-Quirk at theta 0.3, no sorption, no induction."
     (is (< (abs (- 0.1d0 (hysteresis-gap (append drying wetting)))) 1d-9))
     (is (< (hysteresis-gap (append drying (reverse drying))) 1d-12) "same path both ways: none")))
 
+(test hysteresis-gap-leaves-out-rises-that-are-not-wetting
+  ;; a small refill before the drying (theta 0.35 -> 0.4, values on the drying curve, no rain)
+  ;; would join the wetting branch; :WETTING-P on the rain flag leaves it out of both branches
+  (let* ((refill (loop for theta from 0.35d0 to 0.4d0 by 0.01d0
+                       collect (list :theta theta :largest-weak-fraction theta)))
+         (drying (loop for theta from 0.4d0 downto 0.1d0 by 0.05d0
+                       collect (list :theta theta :largest-weak-fraction theta)))
+         (wetting (loop for theta from 0.1d0 to 0.4d0 by 0.05d0
+                        collect (list :theta theta :largest-weak-fraction (- theta 0.1d0) :rain t)))
+         (samples (append refill drying wetting)))
+    (is (< (hysteresis-gap samples) 0.099d0) "by default every rise is wetting")
+    (is (< (abs (- 0.1d0 (hysteresis-gap samples :wetting-p (lambda (s0 s1) (declare (ignore s0)) (getf s1 :rain)))))
+           1d-9))
+    (is (< (abs (- 0.1d0 (hysteresis-gap (append drying wetting) :wetting-p (constantly t)))) 1d-9)
+        "the default predicate")))
+
 (test edge-damkohler-is-decay-over-diffusion
   ;; Da = k L^2 / D_s with k = theta k_h (+ biodegradation), D_s = D_0 xi(theta)
   (let* ((parameters (ahl-literature-parameters))

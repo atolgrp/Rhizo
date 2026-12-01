@@ -629,14 +629,18 @@ centre, piecewise constant over steps."
           ;; one gap per weather cycle after the first (day 1 starts from no signal): the samples
           ;; from the start of day D to the start of day D+1, so both branches are in it. NIL (printed
           ;; n/a) when they do not hold both a drying and a wetting branch (quick mode, a short last day).
-          (loop for day from 2 to (ceiling *weather-hours* 24)
+          ;; Wetting = theta rising while rain falls (the weather's flux at the segment's midpoint is an
+          ;; inflow): with roots, the window refills a little at dusk as uptake stops, and that is not
+          ;; the rain's wetting branch (found 2026-12-01: it halved the day-2 gap of the root runs).
+          (loop with rain-p = (lambda (s0 s1) (plusp (funcall weather (* 0.5d0 (+ (getf s0 :time) (getf s1 :time))))))
+                for day from 2 to (ceiling *weather-hours* 24)
                 for cycle = (remove-if-not (lambda (s) (<= (* (1- day) 86400d0) (getf s :time) (* day 86400d0)))
                                            samples)
                 do (format t "        hysteresis gap (day ~d): mean degree ~:[n/a~;~:*~,3f~], largest weak ~:[n/a~;~:*~,3f~], one-way ~:[n/a~;~:*~,3f~]~%"
                            day
-                           (ignore-errors (hysteresis-gap cycle :key :mean-degree))
-                           (ignore-errors (hysteresis-gap cycle :key :largest-weak-fraction))
-                           (ignore-errors (hysteresis-gap cycle :key :one-way-fraction))))
+                           (ignore-errors (hysteresis-gap cycle :key :mean-degree :wetting-p rain-p))
+                           (ignore-errors (hysteresis-gap cycle :key :largest-weak-fraction :wetting-p rain-p))
+                           (ignore-errors (hysteresis-gap cycle :key :one-way-fraction :wetting-p rain-p))))
           (format t "        window theta ~,3f-~,3f over the run~%"
                   (reduce #'min samples :key (lambda (s) (getf s :theta))) (reduce #'max samples :key (lambda (s) (getf s :theta))))
           (format t "        time(h) theta (column) inflow(um^2/s)  weak  strong  degree  one-way  across along directed")
