@@ -64,11 +64,15 @@ presenting a finished program.
 ### [`rhizo-diffusion/`](rhizo-diffusion/) — the simulator engine
 
 A reaction–diffusion engine on Voronoi cells: a tessellation protocol that works
-on CA-grown grids or GIS polygons, front propagation, weighted arrival times, and
-a finite-volume reaction–diffusion step with a small chemical-reaction-network
-layer. FiveAM suite of 1,337 checks.
+on CA-grown, nearest-seed and rectangular grids or GIS polygons; finite-volume
+diffusion checked against analytic solutions; AHL quorum-sensing chemistry with
+sourced parameters; soil water as a prescribed field or from a Richards-equation
+solver; upwind or flux-limited advection; root water uptake; and signalling-graph
+analysis (percolation, hysteresis). FiveAM suite of 4,863 checks.
 [`scripts/fv-accuracy.lisp`](rhizo-diffusion/scripts/fv-accuracy.lisp) measures
-diffusion accuracy against an analytic solution.
+diffusion accuracy against an analytic solution. The design, each phase's gate
+and the results are in
+[`rhizo-diffusion design rationale and results.md`](rhizo-diffusion/rhizo-diffusion%20design%20rationale%20and%20results.md).
 
 ### [`poros/`](poros/) — shelved
 
