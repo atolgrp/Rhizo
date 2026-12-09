@@ -404,3 +404,72 @@ disagree on a shared face."
     (make-fv-tessellation adjacency :cell-areas volumes :edge-lengths edge-lengths
                                     :cell-positions (positions-table (alexandria:iota n) (lambda (i) (svref seeds i)))
                                     :boundary-faces (voronoi-boundary-faces cells seeds lo hi))))
+
+;;; Seeds. A Voronoi mesh is only as fine as its seeds are dense: one seed
+;;; per h^3 gives cells of mean volume h^3. GRADED-SEEDS lets h vary - fine
+;;; at bacteria and the root surface, coarse far away - by thinning: in a
+;;; box where h cannot fall below h_low, candidates are drawn uniformly at
+;;; density 1/h_low^3 and each is kept with probability (h_low / h)^3. The
+;;; boxes come from an octree, split until the spacing can change by at
+;;; most a quarter across a box, so at least (3/4)^3 = 42% of candidates
+;;; are kept however strongly the mesh is graded. Each box draws
+;;; floor(m) or floor(m) + 1 candidates for an expected m: the density is
+;;; right on average, and counts vary less than a Poisson process's would.
+
+(defun uniform-point-in (lo hi random-state)
+  "Return a fresh VEC3 uniform in the box LO-HI and strictly inside it
+\(a draw on a face is drawn again), using RANDOM-STATE."
+  (loop for p = (vec3 (+ (aref lo 0) (random (- (aref hi 0) (aref lo 0)) random-state))
+                      (+ (aref lo 1) (random (- (aref hi 1) (aref lo 1)) random-state))
+                      (+ (aref lo 2) (random (- (aref hi 2) (aref lo 2)) random-state)))
+        when (loop for axis below 3 always (< (aref lo axis) (aref p axis) (aref hi axis)))
+          return p))
+
+(defun uniform-seeds (n lo hi &key (seed 0))
+  "Return a fresh vector of N VEC3 seeds drawn uniformly, strictly inside
+the box with corners LO and HI, from a random state seeded with SEED."
+  (let ((lo (as-vec3 lo)) (hi (as-vec3 hi)) (state (sb-ext:seed-random-state seed)))
+    (coerce (loop repeat n collect (uniform-point-in lo hi state)) 'vector)))
+
+(defun graded-seeds (lo hi spacing &key (grading 0.5d0) (seed 0))
+  "Return a fresh vector of VEC3 seeds strictly inside the box with
+corners LO and HI, with expected density 1 / h(x)^3 for h = SPACING, a
+function of a VEC3 returning the local spacing (> 0): cells of a Voronoi
+mesh over them have mean volume h^3 where h is locally constant. GRADING
+bounds how fast h may change, |h(x) - h(y)| <= GRADING |x - y| (0.5: h at
+most doubles over a distance of 2h). Reproducible for a given SEED.
+Signals an error for a spacing that is not positive or that changes
+faster than GRADING (a candidate where h is below its box's bound)."
+  (let ((lo (as-vec3 lo)) (hi (as-vec3 hi))
+        (state (sb-ext:seed-random-state seed))
+        (seeds '()))
+    (labels ((h-at (p)
+               (let ((h (float (funcall spacing p) 1d0)))
+                 (unless (plusp h) (error "GRADED-SEEDS: spacing ~a at ~s is not positive" h p))
+                 h))
+             (fill-box (box-lo box-hi)
+               (let* ((centre (v3-lerp box-lo box-hi 0.5d0))
+                      (radius (* 0.5d0 (v3-distance box-lo box-hi)))
+                      (h-centre (h-at centre)))
+                 (if (> (* grading radius) (* 0.25d0 h-centre))
+                     (dotimes (octant 8)
+                       (flet ((corner (axis) (if (logbitp axis octant) (aref centre axis) (aref box-lo axis)))
+                              (far (axis) (if (logbitp axis octant) (aref box-hi axis) (aref centre axis))))
+                         (fill-box (vec3 (corner 0) (corner 1) (corner 2)) (vec3 (far 0) (far 1) (far 2)))))
+                     (let* ((h-low (- h-centre (* grading radius)))
+                            (volume (reduce #'* (v3- box-hi box-lo)))
+                            (expected (/ volume (expt h-low 3))))
+                       (multiple-value-bind (whole part) (floor expected)
+                         (dotimes (k (if (< (random 1d0 state) part) (1+ whole) whole))
+                           (let* ((p (uniform-point-in box-lo box-hi state))
+                                  (h (h-at p)))
+                             (when (< h h-low)
+                               (error "GRADED-SEEDS: the spacing falls to ~a at ~s, below ~a, faster than the grading ~a allows"
+                                      h p h-low grading))
+                             (when (< (random 1d0 state) (expt (/ h-low h) 3))
+                               ;; a seed on an inner box face would be on no
+                               ;; outer side, but one on an outer side would
+                               (when (loop for axis below 3 always (< (aref lo axis) (aref p axis) (aref hi axis)))
+                                 (push p seeds)))))))))))
+      (fill-box lo hi))
+    (coerce (nreverse seeds) 'vector)))

@@ -386,6 +386,7 @@
    #:as-vec3
    #:v3-
    #:v3-lerp
+   #:v3-distance
    #:make-kd-tree
    #:kd-tree-within
    #:kd-tree-nearest
@@ -398,6 +399,8 @@
    #:polyhedron-max-distance
    #:clip-polyhedron
    #:make-voronoi-3d-tessellation
+   #:uniform-seeds
+   #:graded-seeds
    #:voronoi-grid-ids
    #:raster-boundary-faces
 

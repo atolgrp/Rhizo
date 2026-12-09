@@ -224,3 +224,55 @@
     (is (< (abs (- (species-mass world :a) before)) (* 1d-13 before)))
     (is (every (lambda (id) (< (abs (- 3d0 (aref (mechanistic-world-state uniform) (index-of uniform id) 0))) 1d-12))
                (cell-ids tess)))))
+
+;;; Seeds for 3D meshes: uniform and graded.
+
+(test uniform-seeds-are-reproducible-and-strictly-inside
+  (let ((a (uniform-seeds 500 (vec3 0 -1 2) (vec3 1 1 3) :seed 4))
+        (b (uniform-seeds 500 (vec3 0 -1 2) (vec3 1 1 3) :seed 4))
+        (c (uniform-seeds 500 (vec3 0 -1 2) (vec3 1 1 3) :seed 5)))
+    (is (= 500 (length a)))
+    (is (every #'equalp a b) "same seed, same points")
+    (is (notevery #'equalp a c))
+    (is (every (lambda (p) (and (< 0 (aref p 0) 1) (< -1 (aref p 1) 1) (< 2 (aref p 2) 3))) a))))
+
+(test graded-seeds-with-a-constant-spacing-fill-the-box-evenly
+  ;; one seed per h^3 on average: 1 / 0.1^3 = 1000 in the unit cube
+  (let ((seeds (graded-seeds (vec3 0 0 0) (vec3 1 1 1) (constantly 0.1d0) :seed 3)))
+    (is (< (abs (- (length seeds) 1000)) (* 4 (sqrt 1000d0))))
+    (is (every (lambda (p) (every (lambda (c) (< 0 c 1)) p)) seeds))
+    (is (equalp seeds (graded-seeds (vec3 0 0 0) (vec3 1 1 1) (constantly 0.1d0) :seed 3)))))
+
+(test graded-seeds-follow-the-spacing-function
+  ;; h = a + g x over the unit cube: the expected number of seeds between
+  ;; x1 and x2 is the integral of 1/h^3, (1/2g) (1/h(x1)^2 - 1/h(x2)^2)
+  (let* ((a 0.02d0) (g 0.2d0)
+         (seeds (graded-seeds (vec3 0 0 0) (vec3 1 1 1) (lambda (p) (+ a (* g (aref p 0)))) :grading g :seed 9)))
+    (loop for (x1 x2) in '((0d0 0.05d0) (0.05d0 0.2d0) (0.2d0 0.5d0) (0.5d0 1d0))
+          do (let ((expected (* (/ 1 (* 2 g)) (- (/ 1 (expt (+ a (* g x1)) 2)) (/ 1 (expt (+ a (* g x2)) 2)))))
+                   (found (count-if (lambda (p) (<= x1 (aref p 0) x2)) seeds)))
+               (is (< (abs (- found expected)) (+ 3 (* 4 (sqrt expected))))
+                   "x in [~a, ~a]: ~a seeds, expected ~,1f" x1 x2 found expected)))))
+
+(test graded-seeds-refuse-a-spacing-steeper-than-its-grading
+  ;; a jump from 0.1 to 0.01 at x = 0.3 breaks |grad h| <= 0.1. It is found
+  ;; where a candidate falls past the jump in a box whose centre is short
+  ;; of it; at x = 0.5, on an octree split, no box would straddle the jump,
+  ;; and the density would be right on both sides anyway
+  (signals error (graded-seeds (vec3 0 0 0) (vec3 1 1 1)
+                               (lambda (p) (if (< (aref p 0) 0.3d0) 0.1d0 0.01d0)) :grading 0.1d0 :seed 1))
+  (signals error (graded-seeds (vec3 0 0 0) (vec3 1 1 1) (constantly 0d0) :seed 1)))
+
+(test a-graded-voronoi-mesh-has-small-cells-where-the-spacing-is-small
+  (let* ((centre (vec3 0.5d0 0.5d0 0.5d0))
+         (spacing (lambda (p) (min 0.15d0 (+ 0.03d0 (* 0.3d0 (v3-distance p centre))))))
+         (seeds (graded-seeds (vec3 0 0 0) (vec3 1 1 1) spacing :grading 0.3d0 :seed 2))
+         (tess (make-voronoi-3d-tessellation seeds :hi (vec3 1 1 1))))
+    (is (< (abs (- 1d0 (reduce #'+ (cell-ids tess) :key (lambda (id) (cell-area tess id))))) 1d-12))
+    (flet ((mean-volume (keep)
+             (let ((ids (remove-if-not (lambda (id) (funcall keep (v3-distance (cell-point tess id) centre)))
+                                       (cell-ids tess))))
+               (/ (reduce #'+ ids :key (lambda (id) (cell-area tess id))) (length ids)))))
+      (let ((near (mean-volume (lambda (r) (< r 0.05d0))))
+            (far (mean-volume (lambda (r) (> r 0.45d0)))))
+        (is (< (* 20 near) far) "cells near the centre ~,2e, far ~,2e" near far)))))
