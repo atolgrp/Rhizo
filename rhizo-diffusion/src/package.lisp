@@ -413,6 +413,8 @@
    #:root-surface-density
    #:richards-problem-uptake
    #:richards-uptake-weights
+   #:ilu0-factor
+   #:ilu-preconditioner
    #:voronoi-grid-ids
    #:raster-boundary-faces
 

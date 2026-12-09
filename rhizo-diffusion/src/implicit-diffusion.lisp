@@ -61,13 +61,14 @@ copy of v when INVERSE-DIAGONAL is NIL."
             (setf (aref w i) (* (aref inverse-diagonal i) (aref v i))))))
       #'copy-seq))
 
-(defun conjugate-gradient (apply-matrix b x0 &key inverse-diagonal
+(defun conjugate-gradient (apply-matrix b x0 &key inverse-diagonal preconditioner
                                                   (tolerance *implicit-tolerance*)
                                                   (max-iterations 10000))
   "Solve M x = B for a symmetric positive definite M given as APPLY-MATRIX,
 a function from a double-float vector to a fresh vector M v. Starts from X0
-and preconditions with INVERSE-DIAGONAL (a vector of 1/M_ii; Jacobi) when
-given. Stops when ||B - M x|| <= TOLERANCE * ||B||. Returns (VALUES X
+and preconditions with PRECONDITIONER (a symmetric function from a vector
+to a fresh vector, e.g. ILU-PRECONDITIONER :SYMMETRIC T) when given, else
+with INVERSE-DIAGONAL (a vector of 1/M_ii; Jacobi) when given. Stops when ||B - M x|| <= TOLERANCE * ||B||. Returns (VALUES X
 ITERATIONS RELATIVE-RESIDUAL), with X fresh; B and X0 are not modified.
 Signals LINEAR-SOLVER-FAILURE if MAX-ITERATIONS pass without convergence."
   (declare (type (simple-array double-float (*)) b x0))
@@ -76,7 +77,7 @@ Signals LINEAR-SOLVER-FAILURE if MAX-ITERATIONS pass without convergence."
          (x (copy-seq x0))
          (r (let ((mx (funcall apply-matrix x0)))
               (map '(simple-array double-float (*)) #'- b mx)))
-         (precondition (jacobi-preconditioner inverse-diagonal))
+         (precondition (or preconditioner (jacobi-preconditioner inverse-diagonal)))
          (z (funcall precondition r))
          (p (copy-seq z))
          (rz (vector-dot r z)))
@@ -119,12 +120,14 @@ Signals LINEAR-SOLVER-FAILURE if MAX-ITERATIONS pass without convergence."
   "Return a fresh vector B - M X, M given as APPLY-MATRIX."
   (vector-axpy -1d0 (funcall apply-matrix x) b))
 
-(defun bicgstab (apply-matrix b x0 &key inverse-diagonal (tolerance *implicit-tolerance*)
+(defun bicgstab (apply-matrix b x0 &key inverse-diagonal preconditioner (tolerance *implicit-tolerance*)
                                         (max-iterations 10000))
   "Solve M x = B for a general (non-symmetric) nonsingular M given as
 APPLY-MATRIX, a function from a double-float vector to a fresh vector M v,
 by the stabilised biconjugate gradient method (van der Vorst 1992), right-
-preconditioned with INVERSE-DIAGONAL (Jacobi) when given. Starts from X0.
+preconditioned with PRECONDITIONER (a function from a vector to a fresh
+vector, e.g. ILU-PRECONDITIONER) when given, else with INVERSE-DIAGONAL
+\(Jacobi) when given. Starts from X0.
 Convergence is judged on the true residual ||B - M x|| <= TOLERANCE ||B||:
 when the recurred residual says converged but the true one does not, the
 iteration restarts from the true residual. Returns (VALUES X ITERATIONS
@@ -134,7 +137,7 @@ restart from."
   (declare (type (simple-array double-float (*)) b x0))
   (let* ((n (length b))
          (b-norm (vector-norm b))
-         (precondition (jacobi-preconditioner inverse-diagonal))
+         (precondition (or preconditioner (jacobi-preconditioner inverse-diagonal)))
          (x (copy-seq x0))
          (iterations 0))
     (declare (type fixnum iterations))
@@ -282,13 +285,15 @@ to IMPLICIT-MATRIX-PRODUCT, without recomputing face diffusivities."
         (setf (aref y i) (+ (* (aref diagonal i) xi) sum))))))
 
 (defun implicit-diffusion-column (stencil dt diffusivity column
-                                  &key (tolerance *implicit-tolerance*) capacity)
+                                  &key (tolerance *implicit-tolerance*) capacity (preconditioner :jacobi))
   "Return the amounts after one backward Euler diffusion step of DT from
 COLUMN (one species' amounts per cell volume), with DIFFUSIVITY that
 species' value in each cell and CAPACITY its storage capacity kappa (one
 value per cell; NIL for 1): kappa x', where x' solves (A kappa + DT K) x' =
-A COLUMN, x = m / kappa being what diffusion equalises. Second value: the
-number of CG iterations."
+A COLUMN, x = m / kappa being what diffusion equalises. PRECONDITIONER is
+:JACOBI or :ILU (incomplete Cholesky, IC(0): fewer, dearer iterations - it
+pays at large DT and on graded meshes). Second value: the number of CG
+iterations."
   (let* ((areas (flux-stencil-areas stencil))
          (offsets (flux-stencil-offsets stencil))
          (b (map '(simple-array double-float (*)) #'* areas column))
@@ -304,6 +309,8 @@ number of CG iterations."
         (conjugate-gradient (lambda (v) (apply-implicit-matrix stencil coefficients diagonal v))
                             b (intensity-column column capacity)
                             :inverse-diagonal inverse
+                            :preconditioner (when (eq (check-preconditioner preconditioner) :ilu)
+                                              (implicit-matrix-ilu stencil coefficients diagonal))
                             :tolerance tolerance)
       (values (if capacity (map '(simple-array double-float (*)) #'* capacity solution) solution)
               iterations))))
@@ -323,7 +330,8 @@ a cell id - at every cell, in CELL-INDEX order."
             (float (if (functionp field) (funcall field (index->cell-id cell-index i)) field) 1d0)))))
 
 (defun steady-state-concentrations (tessellation diffusivity decay-rate source
-                                    &key cell-index (tolerance *implicit-tolerance*))
+                                    &key cell-index (tolerance *implicit-tolerance*)
+                                         (preconditioner :ilu))
   "Return a fresh vector, in CELL-INDEX order (a fresh index by default),
 of the steady concentrations on TESSELLATION of one species with
 DIFFUSIVITY and first-order DECAY-RATE (numbers or functions of a cell
@@ -331,8 +339,9 @@ id), produced at SOURCE (a function of a cell id: amount per cell volume
 per time), with no flux through the outer boundary: the solution of (k A +
 K) c = A s, K the two-point-flux matrix with face diffusivities the
 harmonic mean of the two cells' (so a cell of zero diffusivity is a wall).
-Symmetric positive definite, solved by CG. Signals an error unless every
-cell decays (k > 0)."
+Symmetric positive definite, solved by CG, preconditioned by IC(0)
+\(PRECONDITIONER :ILU; :JACOBI is 1.6-1.8x slower on graded 3D meshes).
+Signals an error unless every cell decays (k > 0)."
   (let* ((cell-index (or cell-index (make-cell-index tessellation)))
          (decay (cell-values cell-index decay-rate)))
     (unless (every #'plusp decay)
@@ -340,7 +349,8 @@ cell decays (k > 0)."
     (map '(simple-array double-float (*)) #'/
          (implicit-diffusion-column (make-flux-stencil tessellation cell-index) 1d0
                                     (cell-values cell-index diffusivity) (cell-values cell-index source)
-                                    :tolerance tolerance :capacity decay)
+                                    :tolerance tolerance :capacity decay
+                                    :preconditioner preconditioner)
          decay)))
 
 ;;; Advection with implicit upwinding (PLAN.md, Phase 5). With a flow
@@ -370,7 +380,7 @@ true residual does not always get there.")
 
 (defun advection-diffusion-column (stencil dt diffusivity column capacity face-fluxes
                                    boundary-outflows &key (tolerance *advection-tolerance*)
-                                                          limiter geometry
+                                                          limiter geometry (preconditioner :jacobi)
                                                           (max-corrections *max-deferred-corrections*)
                                                           (correction-tolerance *deferred-correction-tolerance*))
   "Return (values AMOUNTS ITERATIONS EXPORTED CORRECTIONS): one backward
@@ -385,7 +395,8 @@ change by at most CORRECTION-TOLERANCE (relative, max norm), signalling
 DEFERRED-CORRECTION-FAILURE after MAX-CORRECTIONS. EXPORTED is the amount
 carried out through the boundary during the step (area-weighted, as
 SPECIES-MASS); ITERATIONS the most BiCGSTAB iterations of any solve;
-CORRECTIONS the number of deferred corrections (0 for upwind)."
+CORRECTIONS the number of deferred corrections (0 for upwind).
+PRECONDITIONER is :JACOBI or :ILU (ILU(0), factored once per step)."
   (declare (type (simple-array double-float (*)) face-fluxes))
   (let* ((areas (flux-stencil-areas stencil))
          (offsets (flux-stencil-offsets stencil))
@@ -403,10 +414,12 @@ CORRECTIONS the number of deferred corrections (0 for upwind)."
             do (incf (aref diagonal i) (+ (aref coefficients k) (* dt (max q 0d0))))
                (setf (aref off k) (- (+ (aref coefficients k) (* dt (max (- q) 0d0)))))))
     (let ((inverse (safe-inverse-diagonal diagonal))
+          (ilu (when (eq (check-preconditioner preconditioner) :ilu)
+                 (ilu-preconditioner (ilu0-factor stencil diagonal off))))
           (corrections 0))
       (flet ((solve (rhs x0)
                (bicgstab (lambda (v) (apply-csr-matrix stencil diagonal off v))
-                         rhs x0 :inverse-diagonal inverse :tolerance tolerance)))
+                         rhs x0 :inverse-diagonal inverse :preconditioner ilu :tolerance tolerance)))
         (multiple-value-bind (x iterations) (solve b (intensity-column column capacity))
           (when limiter
             (loop
@@ -481,7 +494,8 @@ second value the largest number of CG iterations any species needed."
                                                     (mechanistic-world-face-fluxes world)
                                                     (mechanistic-world-boundary-outflows world)
                                                     :limiter limiter
-                                                    :geometry (mechanistic-world-advection-geometry world))
+                                                    :geometry (mechanistic-world-advection-geometry world)
+                                                    :preconditioner (mechanistic-world-preconditioner world))
                       (setf max-iterations (max max-iterations iterations))
                       (incf (aref (mechanistic-world-exports world) s) exported)
                       (dotimes (i (length column))
@@ -490,7 +504,8 @@ second value the largest number of CG iterations any species needed."
                     (multiple-value-bind (column iterations)
                         (implicit-diffusion-column stencil dt diffusivity (state-column old-state s)
                                                    :tolerance tolerance
-                                                   :capacity (state-column capacities s))
+                                                   :capacity (state-column capacities s)
+                                                   :preconditioner (mechanistic-world-preconditioner world))
                       (setf max-iterations (max max-iterations iterations))
                       (dotimes (i (length column))
                         (setf (aref new-state i s) (aref column i)))))))

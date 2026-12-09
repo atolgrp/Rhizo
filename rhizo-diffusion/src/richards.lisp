@@ -116,7 +116,8 @@ see the file header. ELEVATION is a function of a point."
   boundaries   ; list of RICHARDS-BOUNDARY
   face-mean    ; :ARITHMETIC or :UPSTREAM
   form         ; :MIXED or :HEAD
-  uptake)      ; NIL or a RICHARDS-UPTAKE: root water uptake (root-uptake.lisp)
+  uptake       ; NIL or a RICHARDS-UPTAKE: root water uptake (root-uptake.lisp)
+  (preconditioner :jacobi)) ; Newton solves: :JACOBI or :ILU (ilu.lisp)
 
 (defstruct (richards-uptake (:constructor %make-richards-uptake))
   weights        ; (simple-array double-float (n)): b_i, with sum_i A_i b_i = 1
@@ -157,7 +158,8 @@ tessellation without a top boundary."
 
 (defun make-richards-problem (tessellation &key soil soil-field boundaries cell-index
                                                 (elevation #'depth-elevation)
-                                                (face-mean :arithmetic) (form :mixed) root-uptake)
+                                                (face-mean :arithmetic) (form :mixed) root-uptake
+                                                (preconditioner :jacobi))
   "Return a RICHARDS-PROBLEM on TESSELLATION. SOIL is one VAN-GENUCHTEN
 soil for every cell, or SOIL-FIELD a function of a cell id returning one.
 BOUNDARIES is a list of (side kind . arguments) (see the file header);
@@ -165,7 +167,9 @@ faces not named are no-flux. CELL-INDEX defaults to a fresh one (pass a
 world's to couple flow to its transport). ELEVATION is a function of a
 point. FACE-MEAN is :ARITHMETIC or :UPSTREAM; FORM :MIXED or :HEAD.
 ROOT-UPTAKE, if given, is a plist for MAKE-RICHARDS-UPTAKE: a Feddes sink
-(root-uptake.lisp)."
+(root-uptake.lisp). PRECONDITIONER is for the Newton solves: :JACOBI or :ILU
+\(ILU(0) of each Jacobian)."
+  (check-preconditioner preconditioner)
   (unless (member face-mean '(:arithmetic :upstream))
     (error "MAKE-RICHARDS-PROBLEM: unknown face mean ~s" face-mean))
   (unless (member form '(:mixed :head))
@@ -189,6 +193,7 @@ ROOT-UPTAKE, if given, is a plist for MAKE-RICHARDS-UPTAKE: a Feddes sink
                            (make-richards-boundaries tessellation cell-index spec elevation))
                          boundaries)
      :face-mean face-mean :form form
+     :preconditioner preconditioner
      :uptake (and root-uptake (make-richards-uptake tessellation cell-index stencil root-uptake)))))
 
 (defstruct (richards-state (:constructor %make-richards-state))
@@ -399,6 +404,8 @@ LINEAR-SOLVER-FAILURE and arithmetic errors pass through."
                                         (make-array n :element-type 'double-float
                                                       :initial-element 0d0)
                                         :inverse-diagonal (safe-inverse-diagonal diagonal)
+                                        :preconditioner (when (eq (richards-problem-preconditioner problem) :ilu)
+                                                          (ilu-preconditioner (ilu0-factor stencil diagonal off)))
                                         :tolerance linear-tolerance :max-iterations 2000)))
                    (dotimes (i n) (incf (aref h i) (aref delta i)))))))))
 

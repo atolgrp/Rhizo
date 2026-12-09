@@ -36,7 +36,8 @@
   (boundary-outflows nil) ; NIL or, per cell, water leaving through outer-boundary faces
   exports                 ; per species: cumulative amount carried out with that water
   (advection-limiter :upwind) ; face values for advection - see SET-ADVECTION-LIMITER!
-  (advection-geometry nil))   ; ADVECTION-GEOMETRY, built when a limiter first needs it
+  (advection-geometry nil)    ; ADVECTION-GEOMETRY, built when a limiter first needs it
+  (preconditioner :jacobi))   ; implicit solves: :JACOBI or :ILU (ilu.lisp)
 
 (defun species-field-array (cell-index species field default valid-p what)
   "Return a fresh (array double-float (n-cells n-species)) in CELL-INDEX
@@ -83,7 +84,8 @@ species name."
 
 (defun make-mechanistic-world (tessellation &key species reactions dt initial-state
                                                   (diffusion-scheme :explicit)
-                                                  diffusivity-field capacity-field)
+                                                  diffusivity-field capacity-field
+                                                  (preconditioner :jacobi))
   "Build a fresh MECHANISTIC-WORLD over TESSELLATION. SPECIES/REACTIONS
 define the reaction network (see reaction-network.lisp; examples/ holds a
 complete network built this way). DT is
@@ -100,7 +102,10 @@ DIFFUSIVITY-FIELD gives species a per-cell diffusivity (see
 DIFFUSIVITY-ARRAY); other species use their SPECIES-DIFFUSIVITY everywhere.
 SET-SPECIES-DIFFUSIVITY! changes it during a run. CAPACITY-FIELD likewise
 gives species a per-cell storage capacity (CAPACITY-ARRAY, default 1;
-SET-SPECIES-CAPACITY!)."
+SET-SPECIES-CAPACITY!). PRECONDITIONER is for the implicit solves: :JACOBI,
+or :ILU (incomplete Cholesky / LU: fewer, dearer iterations; measured on 3D
+Voronoi meshes, a gain only at large DT or on graded meshes - ilu.lisp)."
+  (check-preconditioner preconditioner)
   (unless (member diffusion-scheme '(:explicit :implicit :imex))
     (error "MAKE-MECHANISTIC-WORLD: unknown diffusion scheme ~s" diffusion-scheme))
   (let* ((cell-index (make-cell-index tessellation))
@@ -123,6 +128,7 @@ SET-SPECIES-CAPACITY!)."
      :diffusivities (diffusivity-array cell-index species diffusivity-field)
      :capacities (capacity-array cell-index species capacity-field)
      :diffusion-scheme diffusion-scheme
+     :preconditioner preconditioner
      :exports (make-array n-species :element-type 'double-float :initial-element 0d0))))
 
 (defun set-species-column! (world array species-name field valid-p what)
