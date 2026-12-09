@@ -151,9 +151,9 @@ About 4 for a second-order scheme, 2 for a first-order one."
 (test a-large-tr-bdf2-step-from-a-spike-stops-on-the-negative-value
   ;; Bolley and Crouzeix (1978): no second-order linear method is positive
   ;; at every step; backward Euler (:IMEX) is. Measured 2026-12-09 on this
-  ;; 30-cell grid: from a one-cell spike, TR-BDF2's explicit trapezoid half
-  ;; leaves min/max -1.09 after one step of 1000, and it stays positive at
-  ;; 100 and below; around a producer switched on from zero (400 cells,
+  ;; 30-cell grid (explicit limit 0.90): from a one-cell spike, TR-BDF2's
+  ;; explicit trapezoid half leaves min/max -1.09 after one step of 1000,
+  ;; and it stays positive at 100 and below; around a producer switched on from zero (400 cells,
   ;; explicit limit 1.9) it stays positive up to steps of 10,000
   (flet ((spike-world (scheme)
            (let ((tess (voronoi-grid-tessellation (make-nearest-seed-grid 60 60 30 :seed 2))))
