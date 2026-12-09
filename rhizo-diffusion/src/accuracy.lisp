@@ -110,7 +110,8 @@ is unstable) or :IMPLICIT (IMPLICIT-DIFFUSION-SUBSTEP!). Returns a plist:
   :D-EFF      effective diffusivity, from the growth of the mean squared
               distance (4 D t in 2D, 6 D t in 3D)
   :MASS-ERROR relative change in total mass (pass/fail: round-off only)
-  :STEPS      number of explicit steps taken"
+  :STEPS      number of steps taken
+  :WORLD      the final MECHANISTIC-WORLD (species :C), to compare fields"
   (let* ((duration (/ (- (* sigma-end sigma-end) (* sigma-start sigma-start))
                       (* 2.0d0 diffusivity)))
          (species (list (make-species :name :c :diffusivity (float diffusivity 1.0d0))))
@@ -130,7 +131,8 @@ is unstable) or :IMPLICIT (IMPLICIT-DIFFUSION-SUBSTEP!). Returns a plist:
           :d-eff (/ (- (species-mean-squared-distance world :c centre) r2-0)
                     (* (if (= 3 (spatial-dimension tessellation)) 6.0d0 4.0d0) duration))
           :mass-error (/ (abs (- (species-mass world :c) mass-0)) (abs mass-0))
-          :steps steps)))
+          :steps steps
+          :world world)))
 
 ;;; Isotropy of the diffusion front (PLAN.md, Phase 1 gate). A second
 ;;; moment cannot detect lattice anisotropy - any 4-fold symmetric spread

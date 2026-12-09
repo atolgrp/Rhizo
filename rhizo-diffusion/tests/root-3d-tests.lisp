@@ -75,10 +75,11 @@ distance to FAR. Returns (values tess root-p)."
 (test steady-exudation-from-a-root-matches-the-cylinder-solution
   ;; A root along z through a slab: radial K0 profile, uniform along z.
   ;; lambda = 1.5 R. The mesh's grading g = |grad h| sets the error, a bias
-  ;; low everywhere (cells reach further toward the coarse side than their
-  ;; seeds, so decay is charged at C(seed) on volume lying further out):
-  ;; measured 2026-12-09 at r = 2 R, -0.7% at g = 0.1, -3.9% at 0.2, -7.4%
-  ;; at 0.3, the same for two seed sets. Hence g = 0.1 here.
+  ;; low everywhere: measured 2026-12-09 at r = 2 R, -0.7% at g = 0.1,
+  ;; -3.9% at 0.2, -7.4% at 0.3, the same for two seed sets. Hence g = 0.1
+  ;; here. Its cause is open: it is not the offset of seeds from their cell
+  ;; centroids, since moving the seeds onto the centroids (Lloyd steps) left
+  ;; it in place, and uniform meshes show none (scripts/phase6-gate.lisp, 2).
   (let ((flux 1d0) (d 1d0) (k (/ 1d0 2.25d0)) (radius 1d0) (spacing 0.1d0))
     (multiple-value-bind (tess root-p) (root-test-mesh :radius radius :spacing spacing :half-width 9d0 :far 1d0
                                                        :grading 0.1d0)

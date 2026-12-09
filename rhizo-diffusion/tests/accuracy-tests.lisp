@@ -50,7 +50,10 @@
     (is (plusp (getf result :steps)))
     (is (< (getf result :mass-error) 1d-12))
     (is (< 0.5d0 (getf result :d-eff) 1.5d0))
-    (is (< (getf result :l2) 1d0))))
+    (is (< (getf result :l2) 1d0))
+    ;; the final world, so two runs' fields can be compared
+    (is (= (getf result :l2)
+           (relative-l2-error (getf result :world) :c (gaussian-field '(40d0 . 40d0) 8d0))))))
 
 (test fv-gaussian-accuracy-on-nearest-seed-grids
   ;; PLAN.md Phase 1, step 5 - formerly scripts/fv-accuracy.lisp. A Gaussian
