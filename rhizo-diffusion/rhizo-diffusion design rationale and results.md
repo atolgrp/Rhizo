@@ -2,7 +2,7 @@
 
 Nov 25, 2026 · @Apostolos
 
-rhizo-diffusion simulates how quorum-sensing signals spread through soil on irregular Voronoi cells: diffusion, reaction, sorption, and transport by moving water. Phases 1 to 5 of PLAN.md are built, and each passed its gate; Phase 6 (3D and root architecture) has not started. All 4,863 checks pass, in under 2 minutes.
+rhizo-diffusion simulates how quorum-sensing signals spread through soil on irregular Voronoi cells: diffusion, reaction, sorption, and transport by moving water. Phases 1 to 5 of PLAN.md are built, and each passed its gate. Phase 6 moved the engine to 3D (branch phase6-3d). Its gate passed except for two items: the per-cell point-source check on the coarser graded mesh, and the memory needed by the largest Phase 7 mesh. All 7,365 checks pass, in about 2¼ minutes.
 
 The design rests on one choice: every transport process is a two-point flux across a cell face, so mass is conserved cell by cell. Most other choices answer a problem met along the way, such as wrong geometry, time-step limits, splitting bias or water lost by the solver. Each problem is listed below with its fix and the measurement that shows the fix works.
 
@@ -13,6 +13,46 @@ The science result so far: water content, not sorption, sets signalling range, i
 &#91;embedded content: architecture · 4 grid builders, 1 protocol, 4 physics modules, 4 analyses\]
 
 Grids differ only in how they answer the protocol's five questions. The physics never sees which grid it runs on, so Celia's column, the Voronoi slabs and GIS maps share one solver.
+
+## The system in pictures
+
+The pictures below show the physical system the simulator stands for, and how the model describes it. The two renders are illustrations. Their sand, water content and bacterial strains follow Gantner et al. (2006), the experiment Phase 7 must reproduce. The root radius is the scenario value of the Phase 6 cost table, and anything else drawn is marked as illustrative. The diagram and the mesh picture show the model itself.
+
+### A root in sand
+
+&#91;image: A root growing through sand at millimetre scale: grains, water films, bacterial patches on the root surface, and the signal around them, labelled\]
+
+A root tip growing between quartz sand grains, at the scale of the Gantner et al. (2006) microcosm: coarse grains of 2–3.5 mm and fine grains of 0.6–1.2 mm, mixed 4 : 1 by mass. The root, 0.3 mm across, is thinner than the smallest grain and grows through the pores between grains; behind the elongation zone, root hairs reach into the pore space. The microcolonies on the root surface are drawn to scale, 12–28 µm across: red for the AHL producer *Pseudomonas putida* IsoF, green for sensor cells that have switched on. The calling distances Gantner et al. measured, up to 37 µm near the tip and 78 µm in the root-hair zone, are a fraction of the root's diameter, so a colony signals to its near neighbours on the root surface, not across the sand.
+
+How it was made: grains were dropped and settled by a seeded packing simulation (Blender 5.3, rendered with Cycles), then those on the camera's sight lines to the root were removed so the root can be seen. Illustrative: the root's path, its hairs and the positions of the colonies. Pore water is not drawn at this scale; the next picture shows the water film on the root.
+
+### The root surface, where signals are exchanged
+
+&#91;image: The root surface at micrometre scale: epidermal cells, a root hair, the water film, a producer colony with its signal glow, and sensor cells switched on near it, labelled\]
+
+A patch of root surface 420 µm long and 430 µm around (about half the root's circumference), near a root hair. Epidermal cells 45–95 µm long lie under a thin water film. A microcolony of 45 IsoF cells (red) releases AHL. The blue glow shows the AHL concentration in the film, and the bright ring marks where it falls to the sensor's threshold, about 20 nM (Gantner et al. 2006). Sensor cells inside the ring have switched on (green); those outside are still off (pale). A lone producer cell switches on no neighbour: in free water one cell gives about 0.02 nM at 5 µm, a thousandth of the threshold. The yellow line joins the farthest switched-on sensor to its nearest producer, 13.9 µm apart, within the distances Gantner et al. observed.
+
+What is computed and what is drawn: nothing in this picture is a simulation result. The field is drawn as a sum of decaying profiles around each producer, scaled so that the threshold ring lies 50 µm from the colony, inside the observed range; computing that field, and the ring's real radius, is the Phase 7 gate. The film thickness (1.2–3.6 µm, thickest in the grooves between cells), the cell size (2 × 0.8 µm rods) and the root hair are drawn for legibility.
+
+### What happens to a signal molecule
+
+&#91;embedded content: the model's account of one AHL molecule · terms and values of AHL-LITERATURE-PARAMETERS, src/signalling.lisp\]
+
+Each arrow is a term of the model, drawn with the parameter values of the AHL set and their sources (`AHL-LITERATURE-PARAMETERS`, `src/signalling.lisp`). Amounts are kept per litre of soil, so drying changes no amount but raises the pore-water concentration that cells respond to. Only dissolved AHL is hydrolysed or degraded, so sorption delays the steady state without changing it. The receiver threshold differs between the sensor strain (about 20 nM, Gantner et al. 2006) and the model's default (70 nM, set equal to IsoF's own autoinduction threshold). Phase 7 replaces the default with the sensor's measured value.
+
+### Length and time scales
+
+&#91;embedded content: typed from the sources named on hover · Gantner et al. 2006, Fekete et al. 2010, Hense et al. 2012, the Phase 5–6 gate scripts\]
+
+Cells sense each other over 4–78 µm (Gantner et al. 2006), at most about an eighth of the smallest sand grain. At that scale the sand is not a continuum, which is why Phase 7 models the water film on the root surface explicitly. Diffusion across a calling distance takes seconds in free water, while the sensor responds within 0.5–3 h and AHL hydrolyses with a half-life of 125 h, so the field around a colony is close to steady whenever the sensor reads it. The 2D slab model spreads signals over 200–700 µm, about ten times the observed distances; that gap is why 3D came forward as Phase 6.
+
+### The model's mesh around a root
+
+&#91;image: The simulator's 3D Voronoi mesh around a root, cut open along its axis: small cells at the conforming root surface grow larger with distance, coloured by steady exudate concentration, labelled\]
+
+This is the simulator's own 3D mesh around a root, cut open along the root's axis. Every face drawn is a face of a cell the solver uses, coloured by that cell's value in a steady exudation run. It is the test problem of gate check 2b, on a block 6 R wide and 3.6 R deep, where R is the root radius: 16,585 cells, 5,518 of them inside the root. The root surface is a layer of faces between mirrored pairs of seeds 0.1 R apart. Soil cells grow by 0.15 R for each R of distance from the root, up to 0.45 R. That is steeper than in the gate (0.05–0.1), so that the grading shows in a small block. The seeds were relaxed by 10 density-weighted Lloyd iterations before the surface was conformed (Phase 6, below). Exudate enters the soil through the surface faces at a fixed flux and decays over 1.5 R; the root's interior cells are walled off from it. The colour is the concentration on a log scale: 0.72 of the highest at about 1.3 R from the axis, and 0.37 at about 2.7 R.
+
+What it shows is where the resolution goes. The field changes fastest at the root surface, so cells are smallest there; farther out the field is flatter, and large cells lose little accuracy. Phase 7 meshes use the same construction at 2–4 µm on a 150 µm root, 4–7 times finer relative to the root than drawn here, which is why they reach 150,000–565,000 cells (Phase 6, Cost). The block's walls let nothing through, so the field drawn is raised by reflections: next to the root it is about 7.5% above the free-space value. Gate check 2b uses a block 18 R wide, where the walls are six decay lengths away.
 
 ## Problems the design addresses
 
@@ -281,6 +321,60 @@ Change in the five-layout mean; in brackets, the layouts where the measure rose 
 - **The hysteresis measure needed fixing.** The gate first showed the root halving the day-2 gap (−0.20 in all five layouts). The measure counted every rise in water content as wetting, and with a root the window refills slightly between 17:00 and 18:00, by at most 0.00035, as uptake falls below the inflow from the sides. Wetting now means a rise while rain falls (commit 42d6efb). Runs without a root have no such rises, so none of their gaps change.
 - **Assumed.** Transpiration of 2 mm/day is a scenario: with 4 mm/day evaporation it matches FAO-56 mid-season potato demand, but it splits evaporation and transpiration 2:1, as for a partial canopy. The root length density (1 cm/cm³) comes from one study (Vos & Groenwold 1986), and the root radius from a Wageningen report rather than a journal paper.
 
+## Phase 6: 3D transport core
+
+Phase 6 moved the engine to three dimensions before the parameter work. Around a single cell or a small colony a signal falls off as 1/r in 3D, but as ln r around a 2D slab "patch", which is a column of cells through the whole depth. The slab therefore overstates calling distances, whatever the parameter values. All of this work is on branch phase6-3d.
+
+- **One protocol, now in 3D.** The tessellation protocol gained a cell point and a spatial dimension. In 3D a cell's "area" is its volume and an "edge length" is a face area, so the flux code did not change, and every 2D result stayed bit-identical.
+- **Exact, graded 3D Voronoi meshes.** The engine builds each cell by clipping its seed's box with the bisector planes of nearby seeds, on four threads. Cells are fine at bacteria and at the root surface and coarse far away, because micrometre features sit in millimetre domains.
+- **A conforming root.** Mirrored pairs of seeds on either side of the root surface make that surface a layer of cell faces (the mesh picture above). On the 150 µm scenario root, the meshed surface is within 0.14% of the true area.
+- **An incomplete-factorisation preconditioner**, IC(0) for CG and ILU(0) for BiCGSTAB. It cuts iterations about threefold but doubles their cost, so it saves time only in steady solves, on graded meshes and at long steps. It is the default for steady states; time steps keep Jacobi.
+- **A cost table** for the mesh sizes of Phases 7 and 8 (below).
+
+### What the gate found
+
+The Gaussian, Celia, mass and implicit-against-explicit items passed at the first run (their rows are in Gate results). Two items did not:
+
+- **The point source read low on graded meshes**: 1.6–2.9% low at grading g = 0.1 (the rate at which cell size grows with distance), with single cells up to 9% off. The cause was where values were read, not how they were computed. The two-point flux treats each value as sitting at its cell's seed, but the mass balance holds for the whole cell. On a graded mesh a cell reaches farther toward its coarse side, so its centroid lies about 0.55 h|∇h| beyond its seed, and the value belongs there. Read at the seed, the field looks low.
+- **The largest Phase 7 mesh does not fit.** 2 µm cells at g = 0.05 around a 150 µm root make 1.04 million cells, needing about 7.6 GB; the desktop leaves 6.3–6.9 GB free. At g = 0.1 the same window has 565,000 cells and runs.
+
+### Three changes after the gate
+
+All three were decided on 2026-12-09 and implemented the same day (commits e9d751f to 08833ba). How each works and why it was chosen, with the measurements and sources, is in the [methods doc](https://claude.ai/artifact/ETd2Ls25M3YC74UB1pxE6d): "The grading bias" covers the first two, "Time integration and steady states" the third.
+
+1. **Relaxed meshes, read at their centroids.** Ten density-weighted Lloyd iterations move each seed to its cell's centroid, weighted by h⁻⁵ so that the grading survives (Gersho 1979; Du, Faber & Gunzburger 1999). Values are then read at the cell centroids, while fluxes still use the seeds. Reading at the centroid helps only on a relaxed mesh. On a raw one each cell's own offset is random, and reading at the centroid more than doubles the error. So the reading point is a property of each mesh, set by its builder.
+2. **The point-source gate, restated.** Band means must be within 1%, and every cell within 2% beyond four source-cell spacings (4 h₀). Cells nearer the singular source pass if their error falls as the mesh is refined. Next to a point source the field changes by about 40% across one cell, so a fixed 2% bound there tests resolution, not correctness.
+3. **Second-order time steps, with a positivity check.** Backward Euler needed about 128 steps for a 0.25% time error, where BDF2 needed about 10. Two schemes were added. `:tr-bdf2` (Bank et al. 1985) is one-step, so it fits inside the existing splitting. `:sbdf2` (Ascher, Ruuth & Wetton 1995) is two-step and keeps the exact steady state. Halving the step divides their error by 4, against 2 for backward Euler. No second-order linear method stays positive at every step size (Bolley & Crouzeix 1978), so both check every step and stop, naming the species and cell, if a concentration falls below zero.
+
+### The point source after the changes
+
+Relaxed meshes, read at their centroids. λ is the decay length and h₀ the spacing at the source; mass balance is within 2.4 × 10⁻¹³ on every mesh.
+
+| Mesh | Cells | Largest band mean | Largest cell beyond 4 h₀ | Read at the seeds instead | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| g = 0.05 | 85,658 | +0.09% | 1.53% | −0.40 to −0.51% | Pass |
+| g = 0.1, two seed sets | 20,546 and 20,555 | +0.75% | 3.22% and 3.38% (at most 1.78% out to 2 λ) | −1.16 to −1.48% | Band means pass; per cell fails |
+| g = 0.1, far cells capped at 0.25 λ (a check, compared out to 3 λ) | 114,717 | +0.43% | 1.92% | not printed | Would pass |
+
+At g = 0.1 every cell is within 2% out to two decay lengths. Beyond that the cells grow to 0.25–0.55 λ, and with them capped at 0.25 λ every cell passes. So the remaining failure is resolution in the far field, not misreading. Near the source, the 95th-percentile error falls from 12.8 to 2.5 to 0.75% as the source spacing halves twice, as the restated gate requires. The root check (2b) reads +0.4 to +0.6%. That is a first-order error from discretising the root surface: it halves with the surface spacing and does not depend on grading or relaxation.
+
+### Cost
+
+Measured alone on this machine (8 threads, 15.6 GB), for one species and one 60 s backward Euler step with D = 490 µm²/s, using the IC(0) preconditioner:
+
+| Mesh | Cells | Build | Peak memory | One 60 s step | Per simulated hour |
+| --- | --- | --- | --- | --- | --- |
+| Uniform | 16,000 | 3.0 s | 0.55 GB | 0.4 s | 0.4 min |
+| Uniform | 128,000 | 29 s | 1.0 GB | 8.9 s | 8.9 min |
+| Uniform | 512,000 | 134 s | 2.7 GB | 86 s | 86 min |
+| Phase 8 percolation window, 1 mm at 20 µm | about 125,000 | 30 s | 0.93 GB | 5.2 s | 5.2 min |
+| Phase 8 root, 10 µm | about 196,000 | 51 s | 1.4 GB | 4.5 s | 4.5 min |
+| Phase 7 root window, 4 µm, g = 0.1 | about 150,000 | 40 s | 1.1 GB | 4.2 s | 4.2 min |
+| Phase 7 root window, 2 µm, g = 0.1 | about 565,000 | 170 s | 3.4 GB | 24.9 s | 24.9 min |
+| Phase 7 root window, 2 µm, g = 0.05 | 1.04 million | not built: needs about 7.6 GB |  |  |  |
+
+The 2 µm window at g = 0.1 takes 25 s per 60 s step, about 10 hours of computing per species per simulated day. The levers are longer steps, now second-order accurate, quasi-steady solves and a faster solver. CG iterations grow with mesh size (153 at 16,000 cells, 480 at 512,000); how far Morton ordering and multigrid would cut that is the next question.
+
 ## How correctness is checked
 
 Every transport feature is compared with an analytic solution, because mass balance alone missed a tenfold diffusion error. On top of that come test-first unit checks, mass balance as pass/fail, and one gate per phase.
@@ -307,7 +401,7 @@ Every transport feature is compared with an analytic solution, because mass bala
 
 ## Gate results
 
-Every gate passed. Two items carry notes: the K₀ profile converges below second order, for an explained reason, and Phase 4's hysteresis run did not cross the transition, so Phase 5 repeated it.
+The gates of Phases 1 to 5 passed. Two items carry notes: the K₀ profile converges below second order, for an explained reason, and Phase 4's hysteresis run did not cross the transition, so Phase 5 repeated it. Phase 6 passed except for two items: the point source per cell on the coarser graded mesh, and the memory of the largest Phase 7 mesh (Phase 6, above).
 
 | Phase | Gate item | Required | Measured | Result |
 | --- | --- | --- | --- | --- |
@@ -326,12 +420,18 @@ Every gate passed. Two items carry notes: the K₀ profile converges below secon
 | 4 | Péclet and Damköhler numbers per link | Reported | Damköhler median 5.4; Péclet zero without flow | Pass |
 | 5 | Celia et al. (1990) infiltration | Mass-balance error below 0.1% | At most 1.5×10⁻⁸ | Pass |
 | 5 | Phase 4 repeated with flow | θ\_c under flow, directional links, hysteresis | Onset at 10⁻⁴-10⁻³ µm/s; up to 84% one-way links; hysteresis present; Péclet median 0.007 to 1.5 | Pass |
+| 6 | Gaussian in 3D | Error below 3% on the finest mesh, second order, effective diffusivity within 1% | 0.53% at 128,000 cells, orders 2.03 and 2.07, effective diffusivity 0.9988–0.9998 | Pass |
+| 6 | Point source on graded meshes (restated 2026-12-09) | Band means within 1%; every cell within 2% beyond 4 h₀; nearer cells converge | g = 0.05: means within 0.09%, largest cell 1.53%. g = 0.1: means within 0.75%, largest cell 3.38% (1.78% out to 2 λ). Near the source the 95th percentile falls 12.8, 2.5, 0.75% as h₀ halves | Pass at g = 0.05; per cell fails at g = 0.1 |
+| 6 | Steady exudation from a root (beside the gate) | Within 2% of the cylinder solution | Band means +0.37 to +0.59%, largest cell 1.44%, at g = 0.1 and 0.05 | Pass |
+| 6 | Celia et al. (1990) infiltration in 3D | Front within 0.5 cm; mass error below 10⁻⁶ | Front at 50.44–50.65 cm on Voronoi meshes and 50.38–50.50 cm on boxes, against 50.38 cm; mass error at most 4.9×10⁻¹⁰ | Pass |
+| 6 | Mass conservation; implicit and explicit steps agree | Round-off; agreement where both are stable | At most 6.8×10⁻¹⁴ (2.4×10⁻¹³ for the point source); same-step difference 0.09% against a 2.2% error | Pass |
+| 6 | Cost table; the Phase 7 and 8 meshes fit | A table; every planned mesh fits in memory | 7 of 8 meshes built, peak memory up to 3.4 GB; 2 µm at g = 0.05 (1.04 million cells) needs about 7.6 GB, with 6.3–6.9 GB free | Table done; the largest mesh fails |
 
 The gate scripts reprint every number: about 3 minutes for Phase 1 and about 90 minutes for Phase 5.
 
 ## Decisions
 
-Where the plan was silent, I decided and logged the reason and the cost if wrong: 26 rulings in all. The two most likely to matter for the thesis are the assumed receiver threshold (2.4) and the single layout of the weather run (5.6), since replaced by five layouts in the three-day run.
+Where the plan was silent, I decided and logged the reason and the cost if wrong: 32 rulings in all. The two most likely to matter for the thesis are the assumed receiver threshold (2.4) and the single layout of the weather run (5.6), since replaced by five layouts in the three-day run. In Phase 6 it is the reading point (last row): values are read at cell centroids only on relaxed meshes.
 
 | Ruling | Decision | Why | Cost if wrong |
 | --- | --- | --- | --- |
@@ -361,16 +461,22 @@ Where the plan was silent, I decided and logged the reason and the cost if wrong
 | F.3c.3 | Transpiration 2 mm/day as a half-sine from 06:00 to 18:00; evaporation stays 4 mm/day | Together about FAO-56 mid-season potato demand; unchanged evaporation keeps the week runs comparable | A 2:1 split suits a partial canopy; a full canopy is transpiration-dominated (one setting changes it) |
 | F.3c.4 | Patches within 30 µm of the root surface move radially out to just beyond it, the same in all three configurations | Keeps patches out of the root and the configurations paired | Layouts 2–5 differ from the week runs' by one or two patches |
 | F.3c.5 | Root cells stay soil to Richards' equation, with no sink inside, and are walls for the signal | The sink sits at the root surface, as in single-root models | A small exchange of water with the root's interior, about 0.1% of the daily uptake |
+| 6.1 | The tessellation protocol gains a cell point (two or three coordinates) and a spatial dimension; the 2D (x . y) position stays | Every 2D result stays bit-identical | Two position accessors coexist, and 3D code must use the cell point |
+| 6.2 | In 3D, y stays depth (growing downward) and x and z are horizontal; boundaries gain front and back sides | Depth keeps its 2D axis, so the water-flow code needs no change | None for the physics; a convention to document |
+| 6.3 | The exact 3D Voronoi mesh is built in Lisp by clipping each cell with bisector planes; the plan said to build it outside and import it | Exact volumes and face areas, graded meshes, no Python or C++ dependency, and invariants that tests can check | Clipping may be fragile for nearly degenerate seeds; the fallback is import through the protocol (voro++ or SciPy) |
+| 6.5 | Time steps keep the Jacobi preconditioner; IC(0)/ILU(0) is the default only for steady states | Measured: it cuts iterations threefold but doubles their cost. Steady solves on graded meshes run 1.6–1.8 times faster with it; short steps run slower | Phase 7 root windows with 60 s steps would run 1.4–1.5 times faster with it (cost table); switching is one argument |
+| 6.6 | A mesh the gate skips for lack of memory fails the memory verdict | The first run printed a pass while skipping the largest mesh | None; the measurements did not change |
+| Review (2026-12-09) | Where a mesh's values are read is set when it is built: at the centroids for seeds relaxed by Lloyd's iteration, at the seeds otherwise (the default) | Reading at the centroid removes the grading bias on relaxed meshes, but more than doubles the error on raw ones | A relaxed mesh built without asking for centroids reads at its seeds, about 1.25% low at g = 0.1 |
 
 Four process rulings sit beside these. Work stayed on branches in the existing tree, because the ASDF link points there. The plan's steps were broken down by hand, since it is not in task format. Gates were passed without waiting for review, as you asked. Final reviews were self-reviews, because a second agent runs only on request.
 
 ## Limits
 
-The results hold for a 2D slab of uniform soil with fixed biomass. The largest gaps are 3D geometry, soil that varies in space, and a root's drawdown over its real spacing, since the weather window pins the soil 0.6 mm from the root.
+The results of Phases 1 to 5 hold for a 2D slab of uniform soil with fixed biomass. Phase 6 gives the engine 3D meshes, but no signalling result has been rerun in 3D yet; that is Phase 7. The other large gaps are soil that varies in space, and a root's drawdown over its real spacing, since the weather window pins the soil 0.6 mm from the root.
 
 **Assumed, not measured**
 
-- The grid is a slab uniform in depth, so a patch acts as a column of producers. Real 3D patches give profiles that fall off faster.
+- The Phase 1–5 grid is a slab uniform in depth, so a patch acts as a column of producers. Real 3D patches give profiles that fall off faster. The 3D engine (Phase 6) removes this assumption, but the ranges reported above have not been recomputed with it.
 - Biomass neither grows nor dies during a run.
 - Only dissolved signal decays; sorbed signal is protected.
 - Sorption is linear. The measured Freundlich exponent of 0.85 is taken as 1, and K\_d comes from an analogue (C10-HSL).
@@ -383,24 +489,27 @@ The results hold for a 2D slab of uniform soil with fixed biomass. The largest g
 **Numerical limits**
 
 - Upwind advection adds dispersion of about q·dx/2, roughly 8% of D\_s at 20 µm cells and 1 µm/s. A van Leer limiter removes most of it (Flux-limited advection, above), but the weather and root runs still use upwind.
-- Time stepping is first order throughout: backward Euler, IMEX Euler and the sequential flow-transport coupling.
+- Time stepping in the runs reported is first order: backward Euler, IMEX Euler and the sequential flow-transport coupling. The second-order schemes added in Phase 6 (:sbdf2, :tr-bdf2) were not used in them, and the flow-transport coupling is still first order.
 - Explicit reactions need dt × rate below 1.
 - One-cell sources make the K₀ error converge at order 1.2-1.4 rather than 2.
-- Both iterative solvers use a Jacobi preconditioner; an incomplete factorisation could cut iterations about threefold.
+- Time steps use a Jacobi preconditioner. The incomplete factorisation added in Phase 6 cuts iterations about threefold, but saves time only in steady solves and long steps (ruling 6.5). CG iterations still grow with mesh size: 153 at 16,000 cells, 480 at 512,000.
 - There is no local-equilibrium sorption mode, which would reproduce the analytic ranges directly and lift the explicit sorption step limit.
+- On 3D meshes graded at g = 0.1, the point source still fails per cell beyond two decay lengths, where cells grow to 0.25–0.55 λ. Capping them at 0.25 λ fixes it.
+- The meshed root surface adds a first-order error of +0.4 to +0.6% at a surface spacing of 0.1 R. It halves with the spacing.
+- The largest planned Phase 7 mesh (2 µm at g = 0.05, 1.04 million cells) does not fit in the desktop's free memory.
 
 **Not yet covered**
 
-- 3D geometry and imported root architecture (Phase 6).
+- Signalling results in 3D with realistic parameters (Phases 7 and 8), and imported root architecture (Phase 9).
 - Layered or heterogeneous soil.
 - Parameter ensembles beyond the three diffusivity relations and two K\_d values.
 - Hysteresis at the settled cycle: by day 7 links per patch repeat to within 0.01 a day, but the hysteresis gap still shrinks by 0.005–0.011 a day.
 
-The runs listed here before, a week of weather, flux-limited advection and root water uptake, are done (sections above). The plan's Phase 6, 3D soil and root architecture, comes after the thesis.
+The runs listed here before, a week of weather, flux-limited advection and root water uptake, are done (sections above). 3D was brought forward as Phase 6 (above); imported root architecture is now Phase 9, after the thesis.
 
 ## Sources
 
-These are the papers the code cites for its algorithms and parameters. Every DOI below was checked against its Crossref record (title, authors, journal, volume, pages) on 2026-11-25, the roots and advection group on 2026-12-01.
+These are the papers the code cites for its algorithms and parameters. Every DOI below was checked against its Crossref record (title, authors, journal, volume, pages) on 2026-11-25, the roots and advection group on 2026-12-01, the 3D meshes and time integration group on 2026-12-09.
 
 **Water flow and soil hydraulics**
 
@@ -444,3 +553,12 @@ These are the papers the code cites for its algorithms and parameters. Every DOI
 - de Jong van Lier et al. (2008), *Vadose Zone Journal* 7:1065, [doi:10.2136/vzj2007.0083](https://doi.org/10.2136/vzj2007.0083). Root uptake through the matric flux potential.
 - Vos & Groenwold (1986), *Plant and Soil* 94:17, [doi:10.1007/BF02380587](https://doi.org/10.1007/BF02380587). Potato root length density (abstract only read).
 - Allen et al. (1998), FAO Irrigation and Drainage Paper 56, *Crop Evapotranspiration*, Table 12. Potato crop coefficients.
+
+**3D meshes and time integration**
+
+- Lloyd (1982), Least squares quantization in PCM, *IEEE Transactions on Information Theory* 28(2):129–137, [doi:10.1109/TIT.1982.1056489](https://doi.org/10.1109/TIT.1982.1056489). The iteration that moves each seed to its cell's centroid.
+- Gersho (1979), Asymptotically optimal block quantization, *IEEE Transactions on Information Theory* 25(4):373–380, [doi:10.1109/TIT.1979.1056067](https://doi.org/10.1109/TIT.1979.1056067). Why a density of h⁻⁵ keeps the grading in 3D.
+- Du, Faber & Gunzburger (1999), Centroidal Voronoi tessellations: applications and algorithms, *SIAM Review* 41(4):637–676, [doi:10.1137/S0036144599352836](https://doi.org/10.1137/S0036144599352836). Centroidal Voronoi meshes and how to build them.
+- Bank et al. (1985), Transient simulation of silicon devices and circuits, *IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems* 4(4):436–451, [doi:10.1109/TCAD.1985.1270142](https://doi.org/10.1109/TCAD.1985.1270142). The TR-BDF2 scheme.
+- Ascher, Ruuth & Wetton (1995), Implicit-explicit methods for time-dependent partial differential equations, *SIAM Journal on Numerical Analysis* 32(3):797–823, [doi:10.1137/0732037](https://doi.org/10.1137/0732037). IMEX Euler and SBDF2.
+- Bolley & Crouzeix (1978), Conservation de la positivité lors de la discrétisation des problèmes d'évolution paraboliques, *RAIRO Analyse numérique* 12(3):237–245, [doi:10.1051/m2an/1978120302371](https://doi.org/10.1051/m2an/1978120302371). No second-order linear method stays positive at every step size.
