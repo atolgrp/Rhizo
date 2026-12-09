@@ -384,6 +384,8 @@
    ;; exact 3D Voronoi meshes (Phase 6)
    #:vec3
    #:as-vec3
+   #:v3-
+   #:v3-lerp
    #:make-kd-tree
    #:kd-tree-within
    #:kd-tree-nearest
@@ -395,6 +397,7 @@
    #:polyhedron-volume
    #:polyhedron-max-distance
    #:clip-polyhedron
+   #:make-voronoi-3d-tessellation
    #:voronoi-grid-ids
    #:raster-boundary-faces
 

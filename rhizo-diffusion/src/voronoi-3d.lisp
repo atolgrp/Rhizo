@@ -37,7 +37,7 @@
     (error "AS-VEC3: ~s is not a 3D point" point))
   (vec3 (elt point 0) (elt point 1) (elt point 2)))
 
-(declaim (inline v3- v3-dot v3-cross v3-norm))
+(declaim (inline v3- v3-dot v3-cross v3-norm v3-distance))
 (defun v3- (a b)
   "Return the fresh vector A - B."
   (declare (type vec3 a b))
@@ -59,6 +59,13 @@
   "Return the length of A."
   (declare (type vec3 a))
   (sqrt (v3-dot a a)))
+
+(defun v3-distance (a b)
+  "Return the distance between A and B: the same double-float
+POINT-DISTANCE returns, without its generic dispatch and boxing."
+  (declare (type vec3 a b))
+  (let ((dx (- (aref b 0) (aref a 0))) (dy (- (aref b 1) (aref a 1))) (dz (- (aref b 2) (aref a 2))))
+    (sqrt (+ (* dx dx) (* dy dy) (* dz dz)))))
 
 (defun v3-lerp (a b u)
   "Return the fresh point A + U (B - A)."
@@ -106,7 +113,7 @@ distance as POINT-DISTANCE gives it."
                         (p (svref points i))
                         (axis (mod depth 3))
                         (diff (- (aref query axis) (aref (the vec3 p) axis)))
-                        (d (point-distance p query)))
+                        (d (v3-distance p query)))
                    (when (<= d radius) (push (cons i d) found))
                    (when (<= diff radius) (visit lo mid (1+ depth)))
                    (when (>= diff (- radius)) (visit (1+ mid) hi (1+ depth)))))))
@@ -125,7 +132,7 @@ VEC3), other than the point with index EXCLUDE; NIL if there is none."
                         (p (svref points i))
                         (axis (mod depth 3))
                         (diff (- (aref query axis) (aref (the vec3 p) axis)))
-                        (d (point-distance p query)))
+                        (d (v3-distance p query)))
                    (when (and (/= i (or exclude -1)) (< d best-d))
                      (setf best i best-d d))
                    (if (<= diff 0)
@@ -204,7 +211,7 @@ vertices) to each face, area x height / 3."
   "Return the largest distance from POINT to a vertex of FACES (0 for none)."
   (loop for face in faces
         maximize (loop for v in (polyhedron-face-vertices face)
-                       maximize (point-distance v point))
+                       maximize (v3-distance v point))
         into r
         finally (return (float (or r 0d0) 1d0))))
 
@@ -215,7 +222,7 @@ the corners of a convex polygon) in cyclic order around their centroid."
          (g (let ((sum (vec3 0 0 0)))
               (dolist (p points) (dotimes (k 3) (incf (aref sum k) (aref p k))))
               (dotimes (k 3 sum) (setf (aref sum k) (/ (aref sum k) n)))))
-         (far (reduce (lambda (a b) (if (>= (point-distance a g) (point-distance b g)) a b)) points))
+         (far (reduce (lambda (a b) (if (>= (v3-distance a g) (v3-distance b g)) a b)) points))
          (u (let* ((d (v3- far g)) (length (v3-norm d))) (map 'vec3 (lambda (c) (/ c length)) d)))
          (w (v3-cross normal u)))
     (mapcar #'cdr
@@ -234,32 +241,35 @@ edge or along a face leaves FACES as they are (and adds no face). By
 default TOLERANCE is 1e-12 of FACES' extent across the plane plus 1e-14 of
 POINT's largest coordinate (the round-off in coordinates that size). NIL
 when the whole polyhedron is beyond the plane."
-  (let* ((normal (let ((length (v3-norm normal)))
-                   (map 'vec3 (lambda (c) (/ c length)) normal)))
-         (side (lambda (v) (v3-dot normal (v3- v point))))
-         (extent (loop for face in faces
-                       maximize (loop for v in (polyhedron-face-vertices face)
-                                      maximize (abs (funcall side v)))
-                       into e finally (return (or e 0d0))))
-         (tol (or tolerance (+ (* 1d-12 extent)
-                               (* 1d-14 (reduce #'max point :key #'abs))))))
-    (cond ((loop for face in faces
-                 never (loop for v in (polyhedron-face-vertices face) thereis (> (funcall side v) tol)))
+  (declare (type vec3 point normal))
+  (let* ((length (v3-norm normal))
+         (nx (/ (aref normal 0) length)) (ny (/ (aref normal 1) length)) (nz (/ (aref normal 2) length))
+         (px (aref point 0)) (py (aref point 1)) (pz (aref point 2))
+         (sides (mapcar (lambda (face)
+                          (mapcar (lambda (v)
+                                    (declare (type vec3 v))
+                                    (+ (* nx (- (aref v 0) px)) (* ny (- (aref v 1) py)) (* nz (- (aref v 2) pz))))
+                                  (polyhedron-face-vertices face)))
+                        faces))
+         (extent (loop for ss in sides maximize (loop for s in ss maximize (abs s)) into e
+                       finally (return (or e 0d0))))
+         (tol (or tolerance (+ (* 1d-12 extent) (* 1d-14 (max (abs px) (abs py) (abs pz)))))))
+    (cond ((loop for ss in sides never (loop for s in ss thereis (> s tol)))
            faces)
-          ((loop for face in faces
-                 always (loop for v in (polyhedron-face-vertices face) always (> (funcall side v) tol)))
+          ((loop for ss in sides always (loop for s in ss always (> s tol)))
            '())
           (t
-           (let ((cut-points '()))
-             (flet ((note (p) (unless (find-if (lambda (q) (<= (point-distance p q) (* 10 tol))) cut-points)
+           (let ((cut-points '()) (merge (* 10 tol)))
+             (flet ((note (p) (unless (find-if (lambda (q) (<= (v3-distance p q) merge)) cut-points)
                                 (push p cut-points))))
                (let ((kept
                        (loop for face in faces
+                             for ss in sides
                              for vertices = (polyhedron-face-vertices face)
                              for clipped = (loop for (a . rest) on vertices
+                                                 for (sa . rest-s) on ss
                                                  for b = (if rest (first rest) (first vertices))
-                                                 for sa = (funcall side a)
-                                                 for sb = (funcall side b)
+                                                 for sb = (if rest-s (first rest-s) (first ss))
                                                  when (<= sa tol)
                                                    collect a
                                                    and do (when (>= sa (- tol)) (note a))
@@ -271,5 +281,126 @@ when the whole polyhedron is beyond the plane."
                              when (cddr clipped)
                                collect (make-polyhedron-face (polyhedron-face-label face) clipped))))
                  (if (cddr cut-points)
-                     (cons (make-polyhedron-face label (order-around cut-points normal)) kept)
+                     (cons (make-polyhedron-face label (order-around cut-points (vec3 nx ny nz))) kept)
                      kept))))))))
+
+;;; Voronoi cells and the tessellation.
+
+(defun voronoi-cell (i seeds tree box nearest)
+  "Return the faces of seed I's Voronoi cell within BOX (a BOX-POLYHEDRON):
+BOX clipped by the bisector plane of each other seed of SEEDS (a vector of
+VEC3, indexed in TREE, a k-d tree over them), nearest first, each new face
+labelled with that seed's index. NEAREST is the distance from seed I to
+its nearest other seed. Candidates are fetched within a radius that starts
+at 3 NEAREST and doubles until it covers twice the cell's farthest vertex
+distance R: no seed beyond 2R can cut the cell, so the clipping stops at
+the first one."
+  (let ((s (svref seeds i)) (faces box) (done -1d0) (radius (* 3 nearest)))
+    (flet ((reach () (* 2 (polyhedron-max-distance faces s))))
+      (loop
+        (dolist (candidate (sort (remove-if (lambda (entry) (or (= (car entry) i) (<= (cdr entry) done)))
+                                            (kd-tree-within tree s radius))
+                                 (lambda (a b) (or (< (cdr a) (cdr b))
+                                                   (and (= (cdr a) (cdr b)) (< (car a) (car b)))))))
+          (destructuring-bind (j . distance) candidate
+            (when (> distance (reach))
+              (return-from voronoi-cell faces))
+            (let ((p (svref seeds j)))
+              (setf faces (clip-polyhedron faces (v3-lerp s p 0.5d0) (v3- p s) j)))))
+        (let ((needed (reach)))
+          (when (<= needed radius)
+            (return faces))
+          ;; grow geometrically: a cell still open to the box walls has a
+          ;; reach the size of the box, and fetching that would cost O(n)
+          (setf done radius radius (min needed (* 2 radius))))))))
+
+(defun check-voronoi-seeds (seeds tree lo hi)
+  "Return a fresh vector of each seed's distance to its nearest other seed,
+after checking every seed of SEEDS lies strictly inside the box LO-HI and
+none coincide; signals an error otherwise."
+  (loop for s across seeds for i from 0
+        unless (loop for axis below 3 always (< (aref lo axis) (aref s axis) (aref hi axis)))
+          do (error "MAKE-VORONOI-3D-TESSELLATION: seed ~d at ~s is not strictly inside the box ~s-~s"
+                    i s lo hi))
+  (map 'vector (lambda (i)
+                 (multiple-value-bind (j distance) (kd-tree-nearest tree (svref seeds i) i)
+                   (when (and j (zerop distance))
+                     (error "MAKE-VORONOI-3D-TESSELLATION: seeds ~d and ~d coincide at ~s" i j (svref seeds i)))
+                   (or distance (reduce #'max (v3- hi lo)))))
+       (alexandria:iota (length seeds))))
+
+(defun voronoi-face-areas (cells seeds)
+  "Return a fresh EQUAL hash-table (i . j), i < j -> the area of the face
+between cells I and J, from CELLS (a vector of each seed's faces) and
+SEEDS: the mean of the areas the two cells give it. Faces both cells give
+as below 1e-10 d^2 (d the seed distance) - a bisector touching at an edge
+or corner, up to round-off - are left out. Signals an error when the two
+cells disagree by more than 1e-9 (d^2 + area)."
+  (let ((pairs (make-hash-table :test 'equal)))
+    (loop for faces across cells for i from 0
+          do (dolist (face faces)
+               (let ((j (polyhedron-face-label face)))
+                 (when (integerp j)
+                   (let ((entry (or (gethash (cons (min i j) (max i j)) pairs)
+                                    (setf (gethash (cons (min i j) (max i j)) pairs) (cons 0d0 0d0))))
+                         (area (face-polygon-area (polyhedron-face-vertices face))))
+                     (if (< i j) (incf (car entry) area) (incf (cdr entry) area)))))))
+    (let ((areas (make-hash-table :test 'equal)))
+      (maphash (lambda (pair entry)
+                 (destructuring-bind (a . b) entry
+                   (let ((d2 (expt (point-distance (svref seeds (car pair)) (svref seeds (cdr pair))) 2)))
+                     (when (> (abs (- a b)) (* 1d-9 (+ d2 (max a b))))
+                       (error "MAKE-VORONOI-3D-TESSELLATION: cells ~d and ~d disagree on their face: ~a vs ~a"
+                              (car pair) (cdr pair) a b))
+                     (unless (< (max a b) (* 1d-10 d2))
+                       (setf (gethash pair areas) (* 0.5d0 (+ a b)))))))
+               pairs)
+      areas)))
+
+(defun voronoi-boundary-faces (cells seeds lo hi)
+  "Return the BOUNDARY-FACES alist (side . list of (cell-id area distance))
+of CELLS on the six sides of the box LO-HI, DISTANCE from the seed to the
+side's plane. Faces of zero area are left out."
+  (loop for side in '(:top :bottom :left :right :front :back)
+        collect (multiple-value-bind (axis sign) (side-axis side)
+                  (let ((plane (aref (if (minusp sign) lo hi) axis)))
+                    (cons side
+                          (loop for faces across cells for i from 0
+                                for face = (find side faces :key #'polyhedron-face-label)
+                                for area = (if face (face-polygon-area (polyhedron-face-vertices face)) 0d0)
+                                when (plusp area)
+                                  collect (list i area (abs (- plane (aref (svref seeds i) axis))))))))))
+
+(defun make-voronoi-3d-tessellation (seeds &key (lo (vec3 0 0 0)) hi)
+  "Return the finite-volume HASH-GRAPH-TESSELLATION of the exact Voronoi
+diagram of SEEDS (a sequence of 3D points) clipped to the box with corners
+LO and HI: cell i is seed i's region, its value point the seed, CELL-AREA
+its volume, EDGE-LENGTH the area of a shared face and EDGE-WEIGHT and
+FACE-DISTANCE the seed distance, and BOUNDARY-FACES the faces on the six
+box sides (y the depth axis, growing downward). Signals an error for a
+seed not strictly inside the box, for coinciding seeds, or if two cells
+disagree on a shared face."
+  (unless hi (error "MAKE-VORONOI-3D-TESSELLATION: give the box's far corner :HI"))
+  (let* ((seeds (map 'vector #'as-vec3 seeds))
+         (lo (as-vec3 lo)) (hi (as-vec3 hi))
+         (n (length seeds))
+         (tree (make-kd-tree seeds))
+         (nearest (check-voronoi-seeds seeds tree lo hi))
+         (box (box-polyhedron lo hi))
+         (cells (map 'vector (lambda (i) (voronoi-cell i seeds tree box (aref nearest i)))
+                     (alexandria:iota n)))
+         (face-areas (voronoi-face-areas cells seeds))
+         (adjacency (make-hash-table :test 'equal))
+         (volumes (make-hash-table :test 'equal))
+         (edge-lengths (make-hash-table :test 'equal)))
+    (dotimes (i n)
+      (ensure-cell! adjacency i)
+      (setf (gethash i volumes) (polyhedron-volume (aref cells i) (svref seeds i))))
+    (maphash (lambda (pair area)
+               (destructuring-bind (i . j) pair
+                 (add-edge! adjacency i j (point-distance (svref seeds i) (svref seeds j)))
+                 (set-edge-length! edge-lengths i j area)))
+             face-areas)
+    (make-fv-tessellation adjacency :cell-areas volumes :edge-lengths edge-lengths
+                                    :cell-positions (positions-table (alexandria:iota n) (lambda (i) (svref seeds i)))
+                                    :boundary-faces (voronoi-boundary-faces cells seeds lo hi))))
