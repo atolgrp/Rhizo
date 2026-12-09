@@ -14,6 +14,9 @@
    #:cell-position
    #:cell-point
    #:spatial-dimension
+   #:cell-value-point
+   #:point-coordinate
+   #:boundary-point
    #:nearest-cell
    #:well-mixed-tessellation
 
@@ -377,6 +380,7 @@
    ;; outer-boundary geometry and rectangular grids (Phase 5)
    #:boundary-faces
    #:make-rectangular-tessellation
+   #:make-box-tessellation
    #:voronoi-grid-ids
    #:raster-boundary-faces
 
@@ -400,6 +404,7 @@
    #:richards-boundary-length
    #:richards-boundary-distance
    #:richards-boundary-elevation
+   #:richards-boundary-value
    #:richards-boundary-kind
    #:make-richards-boundaries
    #:richards-problem

@@ -63,12 +63,14 @@ symmetric. Not the same as EDGE-WEIGHT - see the comment above."))
 (defgeneric boundary-faces (tessellation side)
   (:documentation "Return a list of (cell-id length distance), one entry
 per cell of TESSELLATION that touches the outer boundary SIDE (:TOP,
-:BOTTOM, :LEFT or :RIGHT of the domain; y grows downward, so :TOP is the
-smallest y): LENGTH is the boundary the cell shares with that side and
-DISTANCE the perpendicular distance from the cell's value point to it -
-the d of a two-point flux to a boundary value (Richards flow, PLAN.md
-Phase 5). Signals an error for an unknown SIDE or a tessellation built
-without boundary geometry."))
+:BOTTOM, :LEFT or :RIGHT of the domain, and in 3D :FRONT or :BACK; y grows
+downward, so :TOP is the smallest y, and :FRONT the smallest z): LENGTH is
+the boundary the cell shares with that side (a length in 2D, an area in
+3D) and DISTANCE the perpendicular distance from the cell's value point to
+it - the d of a two-point flux to a boundary value (Richards flow, PLAN.md
+Phase 5). Signals an error for an unknown SIDE, a side TESSELLATION does
+not have (:FRONT in 2D) or a tessellation built without boundary
+geometry."))
 
 (defgeneric cell-position (tessellation cell-id)
   (:documentation "Return the point (x . y), as double-floats, at which
@@ -266,12 +268,15 @@ vectors that are neither 2 nor 3 long."
                positions))))
 
 (defmethod boundary-faces ((tess hash-graph-tessellation) side)
-  (unless (member side '(:top :bottom :left :right))
-    (error "BOUNDARY-FACES: unknown side ~s (expected :TOP, :BOTTOM, :LEFT or :RIGHT)" side))
+  (side-axis side)                      ; signals for an unknown side
   (let ((faces (tessellation-boundary-faces tess)))
     (unless faces
       (error "BOUNDARY-FACES: this tessellation was built without boundary geometry."))
-    (cdr (assoc side faces))))
+    (let ((entry (assoc side faces)))
+      (unless entry
+        (error "BOUNDARY-FACES: this tessellation has no ~s side~@[ (it is ~dD)~]."
+               side (ignore-errors (spatial-dimension tess))))
+      (cdr entry))))
 
 (defun well-mixed-tessellation (&key (area 1d0) (id "cell"))
   "Return a finite-volume tessellation of one cell ID of AREA, at the
@@ -334,6 +339,63 @@ vector, or vectors of different lengths."
                finally (return (sqrt sum))))
         (t (error "POINT-DISTANCE: ~s and ~s are not two points of the same kind and dimension."
                   p0 p1))))
+
+;;; Points of either dimension (PLAN.md, Phase 6, step 2). A value point is
+;;; an (x . y) cons in 2D and a coordinate vector #(x y z) in 3D; y is the
+;;; depth axis in both, growing downward. Code that must work in either
+;;; dimension reads coordinates by axis and moves points through sides.
+
+(defun point-coordinate (point axis)
+  "Return coordinate AXIS (0 = x, 1 = y, 2 = z) of POINT, an (x . y) cons
+or a coordinate vector. Signals an error for an axis POINT does not have."
+  (if (consp point)
+      (case axis
+        (0 (car point))
+        (1 (cdr point))
+        (t (error "POINT-COORDINATE: a 2D point ~s has no axis ~s" point axis)))
+      (if (and (integerp axis) (< -1 axis (length point)))
+          (aref point axis)
+          (error "POINT-COORDINATE: the point ~s has no axis ~s" point axis))))
+
+(defun side-axis (side)
+  "Return (values axis sign) of the outer boundary SIDE: the axis it is
+normal to (0 = x, 1 = y, 2 = z) and the sign of its outward normal along
+that axis. y grows downward, so :TOP is (1, -1). Signals an error for an
+unknown SIDE."
+  (case side
+    (:left (values 0 -1)) (:right (values 0 1))
+    (:top (values 1 -1)) (:bottom (values 1 1))
+    (:front (values 2 -1)) (:back (values 2 1))
+    (t (error "unknown boundary side ~s (expected :TOP, :BOTTOM, :LEFT, :RIGHT, :FRONT or :BACK)"
+              side))))
+
+(defun boundary-point (point side distance)
+  "Return a fresh point of POINT's kind, DISTANCE from POINT outward across
+the boundary SIDE (y down: :TOP is toward smaller y, :FRONT toward smaller
+z): where a boundary face lies, given its cell's value point and
+BOUNDARY-FACES distance. Signals an error for a side POINT's dimension does
+not have."
+  (multiple-value-bind (axis sign) (side-axis side)
+    (flet ((moved (c) (if (minusp sign) (- c distance) (+ c distance))))
+      (if (consp point)
+          (case axis
+            (0 (cons (moved (car point)) (cdr point)))
+            (1 (cons (car point) (moved (cdr point))))
+            (t (error "BOUNDARY-POINT: a 2D point ~s has no side ~s" point side)))
+          (let ((moved-point (copy-seq point)))
+            (setf (aref moved-point axis) (moved (point-coordinate point axis)))
+            moved-point)))))
+
+(defun cell-value-point (tessellation cell-id)
+  "Return the point at which CELL-ID holds its value, in TESSELLATION's own
+kind: (x . y) in 2D, as CELL-POSITION gives it, and a fresh #(x y z) in
+3D, as CELL-POINT gives it. For code that works in either dimension and
+hands points to functions written for that dimension - elevations,
+boundary profiles, initial fields - so 2D runs see exactly the points they
+always have."
+  (if (= 3 (spatial-dimension tessellation))
+      (cell-point tessellation cell-id)
+      (cell-position tessellation cell-id)))
 
 (defun face-distances-from-positions (adjacency position-of)
   "Return a fresh EQUAL hash-table cell-id -> alist of (neighbor-id .

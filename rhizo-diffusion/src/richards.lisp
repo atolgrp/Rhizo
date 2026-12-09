@@ -31,10 +31,12 @@
 ;;;                        surface at h-min (evaporation) or take it in with
 ;;;                        the surface at 0 (infiltration; excess runs off)
 ;;; h and q are numbers or functions of time, or (:ALONG fn) for values
-;;; that vary along the side: fn of the face point (x . y) gives that
-;;; face's number or function of time - heads that follow a profile down a
-;;; side, rain on part of the surface. Elevation is a function of a point;
-;;; by default -y, since y grows downward (depth).
+;;; that vary along the side: fn of the face point - (x . y) in 2D, #(x y
+;;; z) in 3D - gives that face's number or function of time: heads that
+;;; follow a profile down a side, rain on part of the surface. Elevation is
+;;; a function of a point, of the same kind; by default -y, since y grows
+;;; downward (depth) in 2D and 3D alike. In 3D, "length" below reads
+;;; "area" and "area" reads "volume" (PLAN.md, Phase 6, step 2).
 ;;;
 ;;; A function of time (a boundary value, the potential transpiration) is
 ;;; taken at the midpoint of each step, while the soil state is the step's
@@ -53,8 +55,9 @@
 ;;; an air phase at atmospheric pressure (Richards' assumption).
 
 (defun depth-elevation (point)
-  "Return the elevation -y of POINT (x . y): y is depth on every grid here."
-  (- (cdr point)))
+  "Return the elevation -y of POINT, (x . y) or #(x y z): y is depth on
+every grid here, 2D or 3D."
+  (- (point-coordinate point 1)))
 
 (defun time-value (value time)
   "Return VALUE at TIME: (FUNCALL VALUE TIME) for a function, VALUE
@@ -69,15 +72,6 @@ otherwise, as a double-float."
   (kind :head :type keyword)
   (value 0d0)                     ; head or flux: a number or a function of time
   (limit 0d0))                    ; :ATMOSPHERIC: the lowest surface head
-
-(defun boundary-point (point side distance)
-  "Return the point DISTANCE from POINT toward the boundary SIDE (y down)."
-  (destructuring-bind (x . y) point
-    (ecase side
-      (:top (cons x (- y distance)))
-      (:bottom (cons x (+ y distance)))
-      (:left (cons (- x distance) y))
-      (:right (cons (+ x distance) y)))))
 
 (defun boundary-face-value (argument point)
   "Return the value of the boundary ARGUMENT at the face POINT: what FN
@@ -103,7 +97,7 @@ see the file header. ELEVATION is a function of a point."
         (error "RICHARDS boundary: free drainage is a bottom condition, not ~s" side))
       (mapcar (lambda (face)
                 (destructuring-bind (id length distance) face
-                  (let ((point (boundary-point (cell-position tessellation id) side distance)))
+                  (let ((point (boundary-point (cell-value-point tessellation id) side distance)))
                     (%make-richards-boundary
                      :cell (cell-id->index cell-index id)
                      :length (float length 1d0) :distance (float distance 1d0)
@@ -185,7 +179,7 @@ ROOT-UPTAKE, if given, is a plist for MAKE-RICHARDS-UPTAKE: a Feddes sink
          (soils (make-array n)))
     (dotimes (i n)
       (let ((id (index->cell-id cell-index i)))
-        (setf (aref elevations i) (float (funcall elevation (cell-position tessellation id)) 1d0)
+        (setf (aref elevations i) (float (funcall elevation (cell-value-point tessellation id)) 1d0)
               (svref soils i) (if soil soil (funcall soil-field id)))))
     (%make-richards-problem
      :tessellation tessellation :cell-index cell-index

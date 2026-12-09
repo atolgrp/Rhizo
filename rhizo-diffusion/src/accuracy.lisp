@@ -32,7 +32,8 @@ fundamental solution of the diffusion equation with SIGMA^2 = 2 D t."
   "Return a list of (area position value) for every cell of WORLD, with
 VALUE the concentration of SPECIES-NAME - a species name, or a
 \(:PER name water-name) pore-water reference (CONCENTRATION-OF) - and
-POSITION the CELL-POSITION."
+POSITION the cell's value point (CELL-VALUE-POINT: (x . y) in 2D, #(x y z)
+in 3D)."
   (let* ((tess (mechanistic-world-tessellation world))
          (index (mechanistic-world-cell-index world))
          (state (mechanistic-world-state world))
@@ -48,7 +49,7 @@ POSITION the CELL-POSITION."
                       (lambda (i) (aref state i s))))))
     (loop for i below (cell-index-count index)
           for id = (index->cell-id index i)
-          collect (list (cell-area tess id) (cell-position tess id) (funcall value i)))))
+          collect (list (cell-area tess id) (cell-value-point tess id) (funcall value i)))))
 
 (defun species-mass (world species)
   "Return the total amount of SPECIES in WORLD - one species name, or a list

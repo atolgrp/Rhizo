@@ -171,12 +171,13 @@ species. Infinity if nothing diffuses."
 (defun field-initial-state (tessellation fields)
   "Return a function of one cell-id, suitable as MAKE-MECHANISTIC-WORLD's
 :INITIAL-STATE, giving the alist (species-name . value) obtained by
-evaluating each field at the cell's CELL-POSITION. FIELDS is an alist
-\(species-name . function of a point (x . y)). Sampling at the value point
+evaluating each field at the cell's value point (CELL-VALUE-POINT). FIELDS
+is an alist (species-name . function of a point), the point (x . y) in 2D
+and #(x y z) in 3D. Sampling at the value point
 rather than averaging over the cell is what a cell-centred scheme assumes;
 it is second-order accurate for smooth fields."
   (lambda (id)
-    (let ((point (cell-position tessellation id)))
+    (let ((point (cell-value-point tessellation id)))
       (mapcar (lambda (entry) (cons (car entry) (funcall (cdr entry) point))) fields))))
 
 ;;; Water flow through the world (PLAN.md, Phase 5). A flow field is a

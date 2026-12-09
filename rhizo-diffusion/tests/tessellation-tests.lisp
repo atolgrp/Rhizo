@@ -284,3 +284,32 @@ can be checked precisely. Small enough to check everything by hand."
          (tess (voronoi-grid-tessellation grid)))
     (loop for id from 0 for seed across (voronoi-grid-seed-points grid)
           do (is (= id (nearest-cell tess seed))))))
+
+;;; Points of either dimension (PLAN.md, Phase 6, step 2).
+
+(test point-coordinate-reads-2d-and-3d-points
+  (is (= 1d0 (point-coordinate '(1d0 . 2d0) 0)))
+  (is (= 2d0 (point-coordinate '(1d0 . 2d0) 1)))
+  (is (= 3d0 (point-coordinate #(1d0 2d0 3d0) 2)))
+  (signals error (point-coordinate '(1d0 . 2d0) 2)))
+
+(test boundary-point-moves-outward-across-each-side
+  ;; y grows downward: :top is toward smaller y; :front toward smaller z
+  (is (equal '(1d0 . 1.5d0) (boundary-point '(1d0 . 2d0) :top 0.5d0)))
+  (is (equal '(1d0 . 2.5d0) (boundary-point '(1d0 . 2d0) :bottom 0.5d0)))
+  (is (equal '(0.5d0 . 2d0) (boundary-point '(1d0 . 2d0) :left 0.5d0)))
+  (is (equal '(1.5d0 . 2d0) (boundary-point '(1d0 . 2d0) :right 0.5d0)))
+  (let ((point (vector 1d0 2d0 3d0)))
+    (is (equalp #(1d0 2d0 2.5d0) (boundary-point point :front 0.5d0)))
+    (is (equalp #(1d0 2d0 3.5d0) (boundary-point point :back 0.5d0)))
+    (is (equalp #(1d0 1.5d0 3d0) (boundary-point point :top 0.5d0)))
+    (is (equalp #(1d0 2d0 3d0) point) "the point itself is not changed"))
+  (signals error (boundary-point '(1d0 . 2d0) :front 0.5d0))
+  (signals error (boundary-point '(1d0 . 2d0) :up 0.5d0)))
+
+(test cell-value-point-gives-each-tessellation-its-own-kind-of-point
+  (let ((rect (make-rectangular-tessellation 3 2 :dx 2d0))
+        (box (make-box-tessellation 3 2 2 :dx 2d0)))
+    (is (equal (cell-position rect 4) (cell-value-point rect 4)))
+    (is (equalp (cell-point box 10) (cell-value-point box 10)))
+    (is (= 3 (length (cell-value-point box 10))))))

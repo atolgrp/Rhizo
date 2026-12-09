@@ -256,3 +256,62 @@ heads at the y values in POINTS."
            (end (run-richards p (make-richards-state p -200d0) 100d0 :dt 10d0)))
       (is (< (abs (- (richards-cumulative-inflow end) 0.1d0)) 1d-14) "1e-4 cm/s over one 10 cm face for 100 s"))
     (signals error (make-richards-problem tess :soil soil :boundaries '((:left :head (:along -100d0)))))))
+
+;;; Richards flow on 3D box grids (PLAN.md, Phase 6, step 2): y stays the
+;;; depth axis, so gravity and the boundary sides keep their meaning.
+
+(test richards-on-a-box-column-matches-the-2d-column
+  ;; Celia et al. (1990) on a 1 x 25 x 1 box of unit-section cells: the
+  ;; same volumes and faces as the 1 x 25 column, so the same heads
+  (let* ((n 25)
+         (column (celia-column n))
+         (box (make-richards-problem (make-box-tessellation 1 n 1 :dx 1d0 :dy (/ 100d0 n) :dz 1d0)
+                                     :soil (van-genuchten-soil (celia-sand-parameters))
+                                     :boundaries '((:top :head -75d0) (:bottom :head -1000d0))))
+         (end-column (run-richards column (make-richards-state column -1000d0) 3600d0 :dt 10d0 :dt-max 600d0))
+         (end-box (run-richards box (make-richards-state box -1000d0) 3600d0 :dt 10d0 :dt-max 600d0)))
+    (is (< (loop for a across (richards-state-heads end-column)
+                 for b across (richards-state-heads end-box)
+                 maximize (abs (- a b)))
+           1d-9))
+    (is (every #'= (map 'list #'- (richards-problem-elevations box))
+               (loop for j below n collect (* (+ j 0.5d0) (/ 100d0 n))))
+        "the default elevation is -y in 3D too")))
+
+(test laterally-uniform-infiltration-in-a-box-stays-one-dimensional
+  ;; uniform heads on :top and :bottom of a 3 x 20 x 2 box: no lateral
+  ;; flow through the four no-flux sides, every column as the 1D one
+  (let* ((n 20) (dy (/ 100d0 n))
+         (box (make-richards-problem (make-box-tessellation 3 n 2 :dx 4d0 :dy dy :dz 3d0)
+                                     :soil (van-genuchten-soil (celia-sand-parameters))
+                                     :boundaries '((:top :head -75d0) (:bottom :head -1000d0))))
+         (column (celia-column n))
+         (start (make-richards-state box -1000d0))
+         (end (run-richards box start 3600d0 :dt 10d0 :dt-max 600d0))
+         (end-column (run-richards column (make-richards-state column -1000d0) 3600d0 :dt 10d0 :dt-max 600d0))
+         (reference (column-heads column end-column))
+         (index (richards-problem-cell-index box)))
+    (is (< (loop for id in (cell-ids (richards-problem-tessellation box))
+                 maximize (abs (- (aref (richards-state-heads end) (cell-id->index index id))
+                                  (nth (mod (floor id 3) n) reference))))
+           1d-8))
+    (is (< (abs (richards-mass-balance-error box start end)) 1d-6))
+    (let ((top-area (* 6 4d0 3d0)))     ; 3 x 2 faces of 4 x 3 cm
+      (is (< (abs (- (richards-cumulative-inflow end) (* top-area (richards-cumulative-inflow end-column))))
+             (* 1d-9 top-area (richards-cumulative-inflow end-column)))
+          "the inflow scales with the top area"))))
+
+(test a-hydrostatic-box-with-head-on-front-and-back-stays-at-rest
+  ;; (:along fn) hands fn the face point as #(x y z) in 3D
+  (let* ((tess (make-box-tessellation 2 5 3 :dx 10d0 :dy 10d0 :dz 10d0))
+         (hydrostatic (lambda (point) (+ -200d0 (point-coordinate point 1))))
+         (problem (make-richards-problem tess :soil (celia-sand)
+                                              :boundaries `((:front :head (:along ,hydrostatic))
+                                                            (:back :head (:along ,hydrostatic)))))
+         (start (make-richards-state problem (lambda (id) (funcall hydrostatic (cell-point tess id)))))
+         (end (run-richards problem start 86400d0 :dt 600d0)))
+    (is (< (abs (richards-cumulative-inflow end)) 1d-9) "no flow")
+    (is (= (* 2 2 5) (length (richards-problem-boundaries problem))) "front and back faces")
+    (is (every (lambda (b) (< (abs (+ 200d0 (richards-boundary-elevation b) (richards-boundary-value b))) 1d-12))
+               (richards-problem-boundaries problem))
+        "each face's head is hydrostatic at its own depth")))
