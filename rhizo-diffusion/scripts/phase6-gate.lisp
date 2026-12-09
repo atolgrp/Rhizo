@@ -3,7 +3,10 @@
 ;;; 1. A Gaussian spreading on exact 3D Voronoi meshes: error falls at
 ;;;    second order, D_eff within 1% of D, error under 3% on the finest mesh.
 ;;; 2. A steady point source with first-order decay, C = Q e^(-r/l) /
-;;;    (4 pi D r), on graded meshes: within 2% beyond three cell radii.
+;;;    (4 pi D r), on graded meshes relaxed by 10 density-weighted Lloyd
+;;;    iterations and read at the cell centroids (restated 2026-12-09,
+;;;    decisions 1-2 of the methods review): band means within 1% and every
+;;;    cell within 2% beyond 4 h0; nearer cells by convergence as h0 halves.
 ;;;    (2b, beside the gate: the steady exudation from a root cylinder.)
 ;;; 3. Celia, Bouloutas & Zarba (1990) infiltration on 3D grids against the
 ;;;    1D reference: front within 0.5 cm, mass-balance error under 1e-6.
@@ -92,17 +95,53 @@ on the same tessellation: sqrt(sum V (a - b)^2 / sum V b^2)."
 (finish-output))
 
 ;;; ------------------------------------------------------------------
+(defparameter *lloyd-iterations* (quick-or 3 10)
+  "Density-weighted Lloyd iterations for the section 2 meshes (decision 1).")
+
 (defun point-source-mesh (h0 grading far half seed)
   "Mesh of the cube [-HALF, HALF]^3 graded about a seed at the origin: GRADED-SEEDS
 with spacing min(FAR, H0 + GRADING r), those within H0/2 of the origin replaced by
-the origin itself, which is seed (and cell) 0."
-  (let ((lo (vec3 (- half) (- half) (- half))) (hi (vec3 half half half)))
-    (make-voronoi-3d-tessellation
-     (concatenate 'vector (vector (vec3 0 0 0))
-                  (remove-if (lambda (p) (< (v3-norm p) (* 0.5d0 h0)))
-                             (graded-seeds lo hi (lambda (p) (min far (+ h0 (* grading (v3-norm p)))))
-                                           :grading grading :seed seed)))
-     :lo lo :hi hi)))
+the origin itself, which is seed (and cell) 0; relaxed by *LLOYD-ITERATIONS* of
+LLOYD-RELAX-SEEDS (density h^-5, the origin fixed) and read at cell centroids."
+  (let* ((lo (vec3 (- half) (- half) (- half))) (hi (vec3 half half half))
+         (spacing (lambda (p) (min far (+ h0 (* grading (v3-norm p))))))
+         (seeds (concatenate 'vector (vector (vec3 0 0 0))
+                             (remove-if (lambda (p) (< (v3-norm p) (* 0.5d0 h0)))
+                                        (graded-seeds lo hi spacing :grading grading :seed seed)))))
+    (make-voronoi-3d-tessellation (lloyd-relax-seeds seeds lo hi :spacing spacing :iterations *lloyd-iterations*
+                                                                 :fixed #'zerop)
+                                  :lo lo :hi hi :reading-point :centroid)))
+
+(defparameter *point-source-solutions* (make-hash-table :test 'equal)
+  "(h0 grading far half seed) -> the plist of POINT-SOURCE-SOLUTION, so a mesh
+used twice in section 2 is built and solved once.")
+
+(defun point-source-solution (h0 grading far half seed)
+  "Return a plist :tess :index :c :build :solve :iterations: the steady point
+source (D = k = Q = 1, Q spread over cell 0) on POINT-SOURCE-MESH, built and
+solved once; BUILD and SOLVE in seconds, ITERATIONS the CG iterations."
+  (let ((key (list h0 grading far half seed)))
+    (or (gethash key *point-source-solutions*)
+        (setf (gethash key *point-source-solutions*)
+              (multiple-value-bind (tess build) (timed (lambda () (point-source-mesh h0 grading far half seed)))
+                (let ((volume (cell-area tess 0)) (index (make-cell-index tess)))
+                  ;; STEADY-STATE-CONCENTRATIONS returns (values c iterations): before
+                  ;; 2026-12-09 this bound the iterations as the solve time
+                  (multiple-value-bind (c iterations solve)
+                      (timed (lambda () (steady-state-concentrations tess 1d0 1d0 (lambda (id) (if (eql id 0) (/ volume) 0d0))
+                                                                     :cell-index index)))
+                    (list :tess tess :index index :c c :build build :solve solve :iterations iterations))))))))
+
+(defun point-source-samples (solution point-of from to)
+  "Rows (r . relative error) of the cells of SOLUTION (POINT-SOURCE-SOLUTION)
+whose point POINT-OF (a function of tess and cell id) lies FROM <= r < TO,
+against the exact C at that point."
+  (destructuring-bind (&key tess index c &allow-other-keys) solution
+    (loop for i below (length c)
+          for r = (v3-norm (funcall point-of tess (index->cell-id index i)))
+          when (and (<= from r) (< r to))
+            collect (let ((exact (/ (exp (- r)) (* 4 pi r))))
+                      (cons r (/ (- (aref c i) exact) exact))))))
 
 (defun error-bands (samples edges)
   "Rows (from to n mean p95|e| max|e|) of SAMPLES ((r . relative-error) ...) in
@@ -123,42 +162,40 @@ the bands between successive EDGES."
 (format t "~&== 2. Steady point source with decay on graded meshes: C = Q exp(-r/l) / (4 pi D r) ==~%")
 (format t "  D = k = Q = 1 (l = 1); the source is cell 0, a seed at the origin, Q spread over its volume;~%")
 (format t "  no flux through the cube's walls, compared up to 3 l from them (their images add < 0.1%);~%")
-(format t "  spacing min(far, h0 + g r): h0 = 0.05 l at the source; r_c = the source cell's equivalent radius~%")
+(format t "  spacing min(far, h0 + g r): h0 = 0.05 l at the source; ~d density-weighted Lloyd iterations~%" *lloyd-iterations*)
+(format t "  (rho = h^-5, source seed fixed); cells read at their centroids, gated beyond 4 h0~%")
 (let ((results
         (loop for (h0 g far half seed) in (quick-or '((0.1d0 0.1d0 1d0 5d0 1))
                                                     '((0.05d0 0.1d0 1d0 8d0 1) (0.05d0 0.1d0 1d0 8d0 2)
                                                       (0.05d0 0.05d0 0.5d0 6d0 1)))
               collect
-              (multiple-value-bind (tess build) (timed (lambda () (point-source-mesh h0 g far half seed)))
-                (let* ((volume (cell-area tess 0))
-                       (rc (expt (/ (* 3 volume) (* 4 pi)) 1/3))
-                       (index (make-cell-index tess)))
-                  (multiple-value-bind (c solve)
-                      (timed (lambda () (steady-state-concentrations tess 1d0 1d0 (lambda (id) (if (eql id 0) (/ volume) 0d0))
-                                                                     :cell-index index)))
-                    (let* ((balance (abs (- 1 (loop for i below (length c)
-                                                    sum (* (aref c i) (cell-area tess (index->cell-id index i)))))))
-                           (samples (loop for i below (length c)
-                                          for r = (v3-norm (cell-point tess (index->cell-id index i)))
-                                          when (and (>= r (* 3 rc)) (< r (- half 3)))
-                                            collect (let ((exact (/ (exp (- r)) (* 4 pi r))))
-                                                      (cons r (/ (- (aref c i) exact) exact)))))
-                           (bands (error-bands samples (cons (* 3 rc) (remove-if (lambda (e) (<= e (* 3 rc))) '(0.2d0 0.5d0 1d0 2d0 3d0 5d0)))))
-                           (within (count-if (lambda (s) (<= (abs (cdr s)) 0.02d0)) samples)))
-                      (note-mass-error balance)
-                      (format t "  g ~,2f (far ~,2f, cube +-~a, mesh seed ~d): ~d cells, r_c ~,4f; build ~,1f s, solve ~,1f s;~%"
-                              g far half seed (cell-count tess) rc build solve)
-                      (format t "     balance |Q - k sum V c| / Q = ~,1e; ~,1f% of the ~d cells beyond 3 r_c within 2%~%"
-                              balance (/ (* 100 within) (length samples)) (length samples))
-                      (print-bands bands)
-                      (finish-output)
-                      (list :grading g :seed seed :bands bands
-                            :largest (reduce #'max samples :key (lambda (s) (abs (cdr s))))
-                            :largest-mean (reduce #'max bands :key (lambda (b) (abs (fourth b))))))))))))
+              (let ((solution (point-source-solution h0 g far half seed)))
+               (destructuring-bind (&key tess index c build solve iterations) solution
+                (let* ((rc (expt (/ (* 3 (cell-area tess 0)) (* 4 pi)) 1/3))
+                       (balance (abs (- 1 (loop for i below (length c)
+                                                sum (* (aref c i) (cell-area tess (index->cell-id index i)))))))
+                       (from (* 4 h0)) (to (- half 3))
+                       (samples (point-source-samples solution #'cell-reading-point from to))
+                       (at-seeds (point-source-samples solution #'cell-point from to))
+                       (edges (cons from (remove-if (lambda (e) (<= e from)) '(0.5d0 1d0 2d0 3d0 5d0))))
+                       (bands (error-bands samples edges))
+                       (within (count-if (lambda (s) (<= (abs (cdr s)) 0.02d0)) samples)))
+                  (note-mass-error balance)
+                  (format t "  g ~,2f (far ~,2f, cube +-~a, mesh seed ~d): ~d cells, r_c ~,4f; build ~,1f s (with Lloyd), solve ~,1f s (~d CG iterations);~%"
+                          g far half seed (cell-count tess) rc build solve iterations)
+                  (format t "     balance |Q - k sum V c| / Q = ~,1e; ~,1f% of the ~d cells beyond 4 h0 within 2%; at centroids:~%"
+                          balance (/ (* 100 within) (length samples)) (length samples))
+                  (print-bands bands)
+                  (format t "     the same cells read at their seeds, band means:~{ ~6,2@f%~}~%"
+                          (mapcar (lambda (b) (* 100 (fourth b))) (error-bands at-seeds edges)))
+                  (finish-output)
+                  (list :grading g :seed seed :bands bands
+                        :largest (reduce #'max samples :key (lambda (s) (abs (cdr s))))
+                        :largest-mean (reduce #'max bands :key (lambda (b) (abs (fourth b)))))))))))
   (dolist (r results)
-    (verdict (<= (getf r :largest) 0.02d0) "g ~,2f seed ~d: every cell beyond 3 r_c within 2%: largest ~,2f%"
+    (verdict (<= (getf r :largest) 0.02d0) "g ~,2f seed ~d: every cell beyond 4 h0 within 2%: largest ~,2f%"
              (getf r :grading) (getf r :seed) (* 100 (getf r :largest)))
-    (verdict (<= (getf r :largest-mean) 0.02d0) "g ~,2f seed ~d: band means within 2%: largest ~,2f%"
+    (verdict (<= (getf r :largest-mean) 0.01d0) "g ~,2f seed ~d: band means within 1%: largest ~,2f%"
              (getf r :grading) (getf r :seed) (* 100 (getf r :largest-mean))))
   (dump-json "phase6-point-source"
              (vec (loop for r in results
@@ -166,22 +203,41 @@ the bands between successive EDGES."
                                   (:bands . ,(vec (mapcar #'vec (getf r :bands)))))))))
 (finish-output)
 
+(format t "  near the source (r 0.1-0.2 l), g 0.10, mesh seed 1, as h0 halves (cells read at centroids):~%")
+(let ((rows (loop for h0 in (quick-or '(0.2d0 0.1d0) '(0.1d0 0.05d0 0.025d0))
+                  collect (let* ((solution (point-source-solution h0 0.1d0 1d0 (quick-or 5d0 8d0) 1))
+                                 (tess (getf solution :tess))
+                                 (band (first (error-bands (point-source-samples solution #'cell-reading-point 0.1d0 0.2d0)
+                                                           '(0.1d0 0.2d0)))))
+                            (progn
+                              (format t "     h0 ~5,3f: ~6d cells; r 0.1-0.2: ~5d cells, mean ~6,2@f%, 95% within ~5,2f%, largest ~5,2f%~%"
+                                      h0 (cell-count tess) (third band) (* 100 (fourth band)) (* 100 (fifth band)) (* 100 (sixth band)))
+                              (finish-output)
+                              (list h0 (fifth band) (sixth band)))))))
+  (verdict (loop for (a b) on rows while b always (and (< (second b) (second a)) (< (third b) (third a))))
+           "near the source the 95th-percentile and largest errors fall each time h0 halves: ~{~{h0 ~,3f ~,2f% / ~,2f%~}~^; ~}"
+           (mapcar (lambda (row) (list (first row) (* 100 (second row)) (* 100 (third row)))) rows)))
+(finish-output)
+
 (format t "  2b. beside the gate: steady exudation from a root, radius R = 1 along z, l = 1.5 R,~%")
 (format t "      root cells walled off, flux 1 through the root surface (conforming seeds at 0.1 R);~%")
+(format t "      seeds relaxed (~d Lloyd iterations) before conforming, cells read at centroids;~%" *lloyd-iterations*)
 (format t "      against F l / D K0(r/l) / K1(R/l), cells at R + 0.2 <= r <= 3 R:~%")
 (dolist (g (quick-or '(0.2d0) '(0.1d0 0.05d0)))
   (let* ((axis (vec3 0 0 0)) (direction (vec3 0 0 1)) (lo (vec3 -9 -9 0)) (hi (vec3 9 9 0.6d0))
          (k (/ 1d0 2.25d0))
          (spacing (lambda (p) (min 1d0 (+ 0.1d0 (* g (abs (- (cylinder-axis-distance p axis direction) 1d0)))))))
          (tess (make-voronoi-3d-tessellation
-                (conform-seeds-to-cylinder (graded-seeds lo hi spacing :grading g :seed 1) axis direction 1d0 0.6d0 0.1d0)
-                :lo lo :hi hi))
+                (conform-seeds-to-cylinder (lloyd-relax-seeds (graded-seeds lo hi spacing :grading g :seed 1) lo hi
+                                                              :spacing spacing :iterations *lloyd-iterations*)
+                                           axis direction 1d0 0.6d0 0.1d0)
+                :lo lo :hi hi :reading-point :centroid))
          (root-p (cylinder-root-predicate tess axis direction 1d0))
          (index (make-cell-index tess))
          (c (steady-state-concentrations tess (lambda (id) (if (funcall root-p id) 0d0 1d0)) k
                                          (root-surface-source tess root-p 1d0) :cell-index index))
          (samples (loop for id in (cell-ids tess)
-                        for r = (cylinder-axis-distance (cell-point tess id) axis direction)
+                        for r = (cylinder-axis-distance (cell-reading-point tess id) axis direction)
                         when (<= 1.2d0 r 3d0)
                           collect (cons r (- (/ (aref c (cell-id->index index id))
                                                 (cylinder-source-steady-state 1d0 1d0 k 1d0 r))
