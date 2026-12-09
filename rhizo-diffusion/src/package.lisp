@@ -381,6 +381,20 @@
    #:boundary-faces
    #:make-rectangular-tessellation
    #:make-box-tessellation
+   ;; exact 3D Voronoi meshes (Phase 6)
+   #:vec3
+   #:as-vec3
+   #:make-kd-tree
+   #:kd-tree-within
+   #:kd-tree-nearest
+   #:make-polyhedron-face
+   #:polyhedron-face-label
+   #:polyhedron-face-vertices
+   #:box-polyhedron
+   #:face-polygon-area
+   #:polyhedron-volume
+   #:polyhedron-max-distance
+   #:clip-polyhedron
    #:voronoi-grid-ids
    #:raster-boundary-faces
 
