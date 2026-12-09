@@ -341,17 +341,18 @@ K) c = A s, K the two-point-flux matrix with face diffusivities the
 harmonic mean of the two cells' (so a cell of zero diffusivity is a wall).
 Symmetric positive definite, solved by CG, preconditioned by IC(0)
 \(PRECONDITIONER :ILU; :JACOBI is 1.6-1.8x slower on graded 3D meshes).
-Signals an error unless every cell decays (k > 0)."
+Second value: the number of CG iterations. Signals an error unless every
+cell decays (k > 0)."
   (let* ((cell-index (or cell-index (make-cell-index tessellation)))
          (decay (cell-values cell-index decay-rate)))
     (unless (every #'plusp decay)
       (error "STEADY-STATE-CONCENTRATIONS: every cell needs a positive decay rate"))
-    (map '(simple-array double-float (*)) #'/
-         (implicit-diffusion-column (make-flux-stencil tessellation cell-index) 1d0
-                                    (cell-values cell-index diffusivity) (cell-values cell-index source)
-                                    :tolerance tolerance :capacity decay
-                                    :preconditioner preconditioner)
-         decay)))
+    (multiple-value-bind (amounts iterations)
+        (implicit-diffusion-column (make-flux-stencil tessellation cell-index) 1d0
+                                   (cell-values cell-index diffusivity) (cell-values cell-index source)
+                                   :tolerance tolerance :capacity decay
+                                   :preconditioner preconditioner)
+      (values (map '(simple-array double-float (*)) #'/ amounts decay) iterations))))
 
 ;;; Advection with implicit upwinding (PLAN.md, Phase 5). With a flow
 ;;; field (SET-FLOW-FIELD!), each dissolved species solves

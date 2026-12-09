@@ -206,7 +206,10 @@
          (decayed (loop for id in (cell-ids tess)
                         sum (* (cell-area tess id) 0.5d0 (aref c (cell-id->index index id))))))
     (is (< (abs (- produced decayed)) (* 1d-12 produced)))
-    (is (every (lambda (x) (>= x 0d0)) c) "an M-matrix: no negative concentrations")))
+    (is (every (lambda (x) (>= x 0d0)) c) "an M-matrix: no negative concentrations")
+    ;; second value: the CG iterations, as IMPLICIT-DIFFUSION-COLUMN gives them
+    (is (typep (nth-value 1 (steady-state-concentrations tess 0.01d0 0.5d0 source :cell-index index))
+               '(integer 1)))))
 
 (test steady-state-takes-cell-fields-and-walls
   ;; a cell with zero diffusivity is a wall: no source, so no signal in it
