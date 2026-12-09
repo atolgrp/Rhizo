@@ -214,9 +214,18 @@
       (let ((c (cell-centroid tess id)))
         (is (= 3 (length c)))
         (dotimes (k 3) (incf (aref moment k) (* (cell-area tess id) (aref c k))))))
-    (is (< (v3-distance moment (vec3 0.5d0 1d0 0.25d0)) 1d-12))
-    (is (equalp (cell-centroid tess 7) (cell-reading-point tess 7)))
-    (is (not (equalp (cell-point tess 7) (cell-reading-point tess 7))) "the seed is not the centroid")))
+    (is (< (v3-distance moment (vec3 0.5d0 1d0 0.25d0)) 1d-12))))
+
+(test voronoi-3d-meshes-are-read-at-seeds-unless-built-for-centroids
+  (let* ((lo (vec3 0 0 0)) (hi (vec3 1 1 1))
+         (seeds (uniform-seeds 100 lo hi :seed 6))
+         (raw (make-voronoi-3d-tessellation seeds :lo lo :hi hi))
+         (relaxed (make-voronoi-3d-tessellation seeds :lo lo :hi hi :reading-point :centroid)))
+    (is (equalp (cell-point raw 7) (cell-reading-point raw 7)))
+    (is (equalp (cell-centroid relaxed 7) (cell-reading-point relaxed 7)))
+    (is (not (equalp (cell-point relaxed 7) (cell-reading-point relaxed 7))) "the seed is not the centroid")
+    (is (equalp (cell-point raw 7) (cell-point relaxed 7)) "the value point stays the seed")
+    (signals error (make-voronoi-3d-tessellation seeds :lo lo :hi hi :reading-point :middle))))
 
 (test lloyd-relax-seeds-moves-seeds-toward-their-centroids
   (let* ((lo (vec3 0 0 0)) (hi (vec3 1 1 1))

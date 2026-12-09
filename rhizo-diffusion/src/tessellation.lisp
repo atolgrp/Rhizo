@@ -92,11 +92,24 @@ value points through this (PLAN.md Phase 6, step 1)."))
 centroid of CELL-ID's region, or NIL when TESSELLATION records no
 centroids (every 2D builder; the 3D Voronoi builder records them). Not the
 value point: two-point fluxes are measured between value points (seeds on
-a Voronoi mesh), and they must stay there. The centroid is where a cell's
-value is best read, because the finite-volume balance holds cell means and
-a cell's mean equals the value at its centroid to second order, while the
-seed sits off the centroid (CELL-READING-POINT; methods doc, the grading
-bias)."))
+a Voronoi mesh), and they must stay there. See CELL-READING-POINT for when
+values are read at the centroid instead."))
+
+(defgeneric cell-reading-point (tessellation cell-id)
+  (:documentation "Return the point at which to read CELL-ID's value, or
+evaluate a field for it: its CELL-CENTROID on a tessellation built to be
+read there (reading point :CENTROID - a 3D mesh of Lloyd-relaxed seeds,
+LLOYD-RELAX-SEEDS), else its CELL-VALUE-POINT. Fluxes, gravity and
+boundary distances stay at the value point whatever this returns.
+Measured 2026-12-09 (methods doc, the grading bias): on a graded mesh the
+discrete solution matches the exact one at the seed displaced by the local
+mean of the seed-centroid offsets, about 0.55 h |grad h| toward the coarse
+side. On relaxed seeds each cell's own offset is that mean (the random
+part falls from 0.20 h to 0.02 h), so the centroid removes the bias (band
+means within 0.1-0.5% around a point source, against -1.25% at the seeds
+at grading 0.1). On raw seeds the random part dominates and the centroid
+reads worse than the seed (Gaussian, 16k uniform cells: L2 error 5.8%
+against 2.5%), hence the choice is the mesh builder's."))
 
 (defgeneric spatial-dimension (tessellation)
   (:documentation "Return 2 or 3: the number of coordinates of
@@ -138,10 +151,14 @@ distance), or NIL if built without boundary geometry - see BOUNDARY-FACES.")
    (cell-centroids :initarg :cell-centroids :initform nil :reader tessellation-cell-centroids
                    :documentation "EQUAL hash-table: cell-id -> the centroid
 of the cell's region as a double-float coordinate vector, or NIL if the
-builder records none - see CELL-CENTROID.")))
+builder records none - see CELL-CENTROID.")
+   (reading-point :initarg :reading-point :initform :value-point :reader tessellation-reading-point
+                  :documentation ":VALUE-POINT or :CENTROID: where
+CELL-READING-POINT reads each cell.")))
 
 (defun make-hash-graph-tessellation (adjacency &key cell-areas edge-lengths face-distances
-                                                    cell-positions boundary-faces cell-centroids)
+                                                    cell-positions boundary-faces cell-centroids
+                                                    (reading-point :value-point))
   "Return a HASH-GRAPH-TESSELLATION over ADJACENCY. CELL-AREAS,
 EDGE-LENGTHS, FACE-DISTANCES and CELL-POSITIONS are optional - omit them (as
 every topological-only caller does) to get a tessellation that still
@@ -151,18 +168,25 @@ derive FACE-DISTANCES from CELL-POSITIONS (FACE-DISTANCES-FROM-POSITIONS),
 so the two agree by construction. BOUNDARY-FACES is an alist side -> list
 of (cell-id length distance) (see the generic function BOUNDARY-FACES).
 CELL-CENTROIDS, optional, is a hash-table cell-id -> centroid (see
-CELL-CENTROID)."
+CELL-CENTROID). READING-POINT is :VALUE-POINT (default) or :CENTROID, which
+needs CELL-CENTROIDS (see CELL-READING-POINT)."
+  (unless (member reading-point '(:value-point :centroid))
+    (error "MAKE-HASH-GRAPH-TESSELLATION: unknown reading point ~s" reading-point))
+  (when (and (eq reading-point :centroid) (null cell-centroids))
+    (error "MAKE-HASH-GRAPH-TESSELLATION: reading at centroids needs the cell centroids"))
   (make-instance 'hash-graph-tessellation
                  :adjacency adjacency :cell-areas cell-areas :edge-lengths edge-lengths
                  :face-distances face-distances :cell-positions cell-positions
-                 :boundary-faces boundary-faces :cell-centroids cell-centroids))
+                 :boundary-faces boundary-faces :cell-centroids cell-centroids
+                 :reading-point reading-point))
 
 (defun make-fv-tessellation (adjacency &key cell-areas edge-lengths cell-positions
-                                            boundary-faces cell-centroids)
+                                            boundary-faces cell-centroids
+                                            (reading-point :value-point))
   "Return a HASH-GRAPH-TESSELLATION over ADJACENCY with full finite-volume
 geometry: CELL-AREAS, EDGE-LENGTHS, CELL-POSITIONS and (optionally)
-BOUNDARY-FACES and CELL-CENTROIDS as given, and FACE-DISTANCES derived from
-CELL-POSITIONS (FACE-DISTANCES-FROM-POSITIONS). Every grid builder goes through here, so
+BOUNDARY-FACES, CELL-CENTROIDS and READING-POINT as given, and
+FACE-DISTANCES derived from CELL-POSITIONS (FACE-DISTANCES-FROM-POSITIONS). Every grid builder goes through here, so
 FACE-DISTANCE and CELL-POSITION cannot disagree. Signals an error if
 CELL-POSITIONS mixes 2D conses and coordinate vectors, or vectors of
 different lengths (POSITIONS-DIMENSION)."
@@ -171,7 +195,7 @@ different lengths (POSITIONS-DIMENSION)."
   (make-hash-graph-tessellation
    adjacency :cell-areas cell-areas :edge-lengths edge-lengths
              :cell-positions cell-positions :boundary-faces boundary-faces
-             :cell-centroids cell-centroids
+             :cell-centroids cell-centroids :reading-point reading-point
              :face-distances (face-distances-from-positions
                               adjacency (lambda (id) (gethash id cell-positions)))))
 
@@ -423,15 +447,10 @@ always have."
       (cell-point tessellation cell-id)
       (cell-position tessellation cell-id)))
 
-(defun cell-reading-point (tessellation cell-id)
-  "Return the point at which to read CELL-ID's value, or evaluate a field
-for it: its CELL-CENTROID where TESSELLATION records centroids (3D
-Voronoi meshes), else its CELL-VALUE-POINT. Measured on graded 3D meshes
-\(methods doc, the grading bias): the discrete solution matches the exact
-one at the cell centroids to 0.1% in band means, and is biased by about
--0.55 h |grad h| |grad c| / c at the seeds. Fluxes, gravity and boundary
-distances stay at the value point (CELL-VALUE-POINT)."
-  (or (cell-centroid tessellation cell-id) (cell-value-point tessellation cell-id)))
+(defmethod cell-reading-point ((tess hash-graph-tessellation) cell-id)
+  (if (eq (tessellation-reading-point tess) :centroid)
+      (cell-centroid tess cell-id)
+      (cell-value-point tess cell-id)))
 
 (defun face-distances-from-positions (adjacency position-of)
   "Return a fresh EQUAL hash-table cell-id -> alist of (neighbor-id .

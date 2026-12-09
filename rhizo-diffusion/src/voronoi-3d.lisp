@@ -432,7 +432,8 @@ or coinciding seeds (CHECK-VORONOI-SEEDS)."
                        (alexandria:iota (length seeds))))
      :workers workers)))
 
-(defun make-voronoi-3d-tessellation (seeds &key (lo (vec3 0 0 0)) hi (workers 4))
+(defun make-voronoi-3d-tessellation (seeds &key (lo (vec3 0 0 0)) hi (workers 4)
+                                                (reading-point :value-point))
   "Return the finite-volume HASH-GRAPH-TESSELLATION of the exact Voronoi
 diagram of SEEDS (a sequence of 3D points) clipped to the box with corners
 LO and HI: cell i is seed i's region, its value point the seed, CELL-AREA
@@ -441,8 +442,11 @@ face and EDGE-WEIGHT and FACE-DISTANCE the seed distance, and
 BOUNDARY-FACES the faces on the six box sides (y the depth axis, growing
 downward). The cells are built on WORKERS threads (MAP-VORONOI-CELLS),
 each reduced to its VORONOI-CELL-GEOMETRY as soon as it is clipped.
-Signals an error for a seed not strictly inside the box, for coinciding
-seeds, or if two cells disagree on a shared face."
+READING-POINT is where CELL-READING-POINT reads the cells: :VALUE-POINT
+\(the seeds; default) or :CENTROID, for seeds relaxed by LLOYD-RELAX-SEEDS
+\(on raw seeds the centroid reads worse - see CELL-READING-POINT). Signals
+an error for a seed not strictly inside the box, for coinciding seeds, or
+if two cells disagree on a shared face."
   (unless hi (error "MAKE-VORONOI-3D-TESSELLATION: give the box's far corner :HI"))
   (let* ((seeds (map 'vector #'as-vec3 seeds))
          (lo (as-vec3 lo)) (hi (as-vec3 hi))
@@ -464,7 +468,8 @@ seeds, or if two cells disagree on a shared face."
                                     :cell-positions (positions-table (alexandria:iota n) (lambda (i) (svref seeds i)))
                                     :cell-centroids (positions-table (alexandria:iota n)
                                                                      (lambda (i) (cell-geometry-centroid (aref geometries i))))
-                                    :boundary-faces (voronoi-boundary-faces geometries seeds lo hi))))
+                                    :boundary-faces (voronoi-boundary-faces geometries seeds lo hi)
+                                    :reading-point reading-point)))
 
 ;;; Seeds. A Voronoi mesh is only as fine as its seeds are dense: one seed
 ;;; per h^3 gives cells of mean volume h^3. GRADED-SEEDS lets h vary - fine
@@ -551,10 +556,13 @@ faster than GRADING (a candidate where h is below its box's bound)."
 ;;; GRADED-SEEDS. Measured on 64-96k cells: the random seed-centroid offset
 ;;; falls from 0.20 h to 0.044 h after 3 iterations, 0.018 h after 10 and
 ;;; 0.011 h after 20. The systematic offset stays (a weighted centroidal
-;;; seed sits at its density-weighted centroid, not its centroid), so read
-;;; values at CELL-CENTROID: band means then agree with the exact solution
-;;; to 0.1-0.5%, and no cell beyond the source's neighbourhood is off by
-;;; 2% after 10 iterations.
+;;; seed sits at its density-weighted centroid, not its centroid), so build
+;;; the relaxed mesh with :READING-POINT :CENTROID: band means then agree
+;;; with the exact solution to 0.1-0.5%, and no cell beyond the source's
+;;; neighbourhood is off by 2% after 10 iterations. On a uniform mesh
+;;; relaxation alone cuts the Gaussian's L2 error threefold (16k cells,
+;;; seeds 1-2: 2.1-2.5% raw, 0.8-0.85% after 10 iterations, read at seeds;
+;;; 0.89-0.96% at centroids, there being no grading to correct).
 
 (defun lloyd-relax-seeds (seeds lo hi &key spacing (iterations 10) fixed (workers 4))
   "Return a fresh vector of SEEDS (3D points in the box LO-HI), in the same

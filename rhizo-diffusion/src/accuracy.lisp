@@ -6,9 +6,8 @@
 ;;; CA-grown geometry conserved mass to round-off while diffusing about 10x
 ;;; too fast (PLAN.md, Phase 1). These functions measure a run against a
 ;;; known solution instead. Every field is sampled at CELL-READING-POINT:
-;;; the cell's centroid where the tessellation records one (3D Voronoi
-;;; meshes, where the seed sits off the centroid and reading there is biased
-;;; on graded meshes - methods doc, the grading bias), else its value point.
+;;; the cell's value point, or its centroid on a mesh of relaxed seeds built
+;;; to be read there (methods doc, the grading bias).
 ;;;
 ;;; The reference problem is a Gaussian spreading under pure diffusion in
 ;;; 2D. An initial Gaussian of width s0 stays Gaussian, with width
@@ -41,7 +40,7 @@ y), of points (x . y); in 3D for a CENTRE #(x y z), of points #(x y z)."
 VALUE the concentration of SPECIES-NAME - a species name, or a
 \(:PER name water-name) pore-water reference (CONCENTRATION-OF) - and
 POSITION the point at which to read the cell (CELL-READING-POINT: (x . y)
-in 2D, #(x y z) in 3D, the centroid on 3D Voronoi meshes)."
+in 2D, #(x y z) in 3D)."
   (let* ((tess (mechanistic-world-tessellation world))
          (index (mechanistic-world-cell-index world))
          (state (mechanistic-world-state world))

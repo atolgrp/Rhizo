@@ -331,4 +331,7 @@ can be checked precisely. Small enough to check everything by hand."
     (let ((tess (make-hash-graph-tessellation adjacency :cell-centroids centroids)))
       (setf (aref (cell-centroid tess "a") 0) 9d0)
       (is (equalp #(1d0 2d0 3d0) (cell-centroid tess "a")))
-      (signals error (cell-centroid tess "b")))))
+      (signals error (cell-centroid tess "b")))
+    (signals error (make-hash-graph-tessellation adjacency :reading-point :centroid)
+      "reading at centroids needs them")
+    (signals error (make-hash-graph-tessellation adjacency :cell-centroids centroids :reading-point :seed))))
