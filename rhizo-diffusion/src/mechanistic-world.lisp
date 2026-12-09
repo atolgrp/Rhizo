@@ -29,7 +29,7 @@
                   ; it down gradients of m / kappa (e.g. kappa = water content,
                   ; m / kappa = pore-water concentration). 1 by default.
   dt
-  (diffusion-scheme :explicit) ; :EXPLICIT, :IMPLICIT or :IMEX - see STEP-MECHANISTIC!
+  (diffusion-scheme :explicit) ; :EXPLICIT, :IMPLICIT, :IMEX, :TR-BDF2 or :SBDF2 - see STEP-MECHANISTIC!
   (tick 0 :type fixnum)
   (face-fluxes nil)       ; NIL (no flow) or, per stencil face, the water flux (volume per
                           ; time) out of the cell through it - see SET-FLOW-FIELD!
@@ -37,7 +37,8 @@
   exports                 ; per species: cumulative amount carried out with that water
   (advection-limiter :upwind) ; face values for advection - see SET-ADVECTION-LIMITER!
   (advection-geometry nil)    ; ADVECTION-GEOMETRY, built when a limiter first needs it
-  (preconditioner :jacobi))   ; implicit solves: :JACOBI or :ILU (ilu.lisp)
+  (preconditioner :jacobi)    ; implicit solves: :JACOBI or :ILU (ilu.lisp)
+  (multistep-history nil))    ; :SBDF2 only: the last step's MULTISTEP-HISTORY, or NIL
 
 (defun species-field-array (cell-index species field default valid-p what)
   "Return a fresh (array double-float (n-cells n-species)) in CELL-INDEX
@@ -95,9 +96,14 @@ given TESSELLATION/SPECIES pair. INITIAL-STATE is either an alist
 cell-id returning such an alist - so a source-region seeding pattern (like
 SEED-MOLECULES-AT! in diffusion.lisp) is possible. DIFFUSION-SCHEME is
 :EXPLICIT (DIFFUSION-SUBSTEP!, DT must respect STABLE-TIMESTEP) or :IMPLICIT
-\(IMPLICIT-DIFFUSION-SUBSTEP!, backward Euler, stable at any DT), both
-Strang-split with RK4 reactions, or :IMEX (IMEX Euler, not split: exact
-steady states, explicit Euler reactions - see STEP-MECHANISTIC!).
+\(IMPLICIT-DIFFUSION-SUBSTEP!, backward Euler, stable at any DT) or
+:TR-BDF2 (TR-BDF2-DIFFUSION-SUBSTEP!, second order, stable at any DT), all
+Strang-split with RK4 reactions; or :IMEX (IMEX Euler, not split: exact
+steady states, explicit Euler reactions) or :SBDF2 (its second-order
+two-step form, also exact at steady state) - see STEP-MECHANISTIC!.
+:TR-BDF2 and :SBDF2 are not positivity-preserving at every DT, so each of
+their steps is checked (CHECK-NON-NEGATIVE), and neither runs with a flow
+field.
 DIFFUSIVITY-FIELD gives species a per-cell diffusivity (see
 DIFFUSIVITY-ARRAY); other species use their SPECIES-DIFFUSIVITY everywhere.
 SET-SPECIES-DIFFUSIVITY! changes it during a run. CAPACITY-FIELD likewise
@@ -106,7 +112,7 @@ SET-SPECIES-CAPACITY!). PRECONDITIONER is for the implicit solves: :JACOBI,
 or :ILU (incomplete Cholesky / LU: fewer, dearer iterations; measured on 3D
 Voronoi meshes, a gain only at large DT or on graded meshes - ilu.lisp)."
   (check-preconditioner preconditioner)
-  (unless (member diffusion-scheme '(:explicit :implicit :imex))
+  (unless (member diffusion-scheme '(:explicit :implicit :imex :tr-bdf2 :sbdf2))
     (error "MAKE-MECHANISTIC-WORLD: unknown diffusion scheme ~s" diffusion-scheme))
   (let* ((cell-index (make-cell-index tessellation))
          (n-cells (cell-index-count cell-index))

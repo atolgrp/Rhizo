@@ -178,6 +178,7 @@
    #:mechanistic-world-dt
    #:mechanistic-world-tick
    #:mechanistic-world-diffusion-scheme
+   #:mechanistic-world-multistep-history
    #:mechanistic-world-diffusivities
    #:mechanistic-world-capacities
    #:species-field-array
@@ -223,6 +224,28 @@
    #:reaction-substep!
    #:snap-underflow
    #:euler-reaction-substep!
+   #:reaction-rate-array
+   #:add-scaled-rates!
+   #:*tr-bdf2-gamma*
+   #:*negativity-tolerance*
+   #:negative-concentration
+   #:negative-concentration-species
+   #:negative-concentration-cell
+   #:negative-concentration-value
+   #:negative-concentration-scheme
+   #:check-non-negative
+   #:check-no-flow-field
+   #:extrapolated-array
+   #:tr-bdf2-diffusion-substep!
+   #:multistep-history
+   #:make-multistep-history
+   #:multistep-history-p
+   #:multistep-history-state
+   #:multistep-history-rates
+   #:multistep-history-result
+   #:multistep-history-dt
+   #:sbdf2-continues-p
+   #:sbdf2-step!
    #:diffusion-substep!
    #:scheme-diffusion-substep!
    #:step-mechanistic!

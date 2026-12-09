@@ -76,6 +76,7 @@
                (:file "implicit-diffusion-tests")
                (:file "diffusivity-field-tests")
                (:file "imex-tests")
+               (:file "second-order-time-tests")
                (:file "capacity-tests")
                (:file "pfas-example-tests")
                (:file "parameters-tests")
