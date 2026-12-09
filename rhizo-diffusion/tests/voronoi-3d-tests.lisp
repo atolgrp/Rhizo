@@ -165,7 +165,7 @@
                            (edge-length tess i (polyhedron-face-label f))))
                    1d-12))))))))
 
-(test voronoi-cell-geometry-keeps-the-volume-and-each-face-area
+(test voronoi-cell-geometry-keeps-the-volume-centroid-and-each-face-area
   ;; the builder keeps this summary of each cell instead of its polyhedron
   (let* ((seeds (random-points-3d 30 12))
          (tree (make-kd-tree seeds))
@@ -175,11 +175,86 @@
         (declare (ignore j))
         (let* ((faces (voronoi-cell i seeds tree box nearest))
                (geometry (voronoi-cell-geometry faces (svref seeds i))))
-          (is (= (polyhedron-volume faces (svref seeds i)) (car geometry)) "cell ~a volume" i)
-          (is (equal (mapcar #'polyhedron-face-label faces) (mapcar #'car (cdr geometry))) "cell ~a labels" i)
+          (is (= (polyhedron-volume faces (svref seeds i)) (cell-geometry-volume geometry)) "cell ~a volume" i)
+          (is (equalp (polyhedron-centroid faces (svref seeds i)) (cell-geometry-centroid geometry))
+              "cell ~a centroid" i)
+          (is (equal (mapcar #'polyhedron-face-label faces) (mapcar #'car (cell-geometry-faces geometry)))
+              "cell ~a labels" i)
           (is (every (lambda (face entry) (= (face-polygon-area (polyhedron-face-vertices face)) (cdr entry)))
-                     faces (cdr geometry))
+                     faces (cell-geometry-faces geometry))
               "cell ~a areas" i))))))
+
+(test polyhedron-centroid-of-a-box-is-its-centre-from-any-apex
+  (let ((box (box-polyhedron (vec3 1 2 3) (vec3 3 3 7))))
+    (dolist (apex (list (vec3 2 2.5d0 5) (vec3 1.1d0 2.9d0 3.2d0) (vec3 1 2 3)))
+      (multiple-value-bind (centroid mass) (polyhedron-centroid box apex)
+        (is (< (abs (- mass 8d0)) 1d-12) "volume from ~a" apex)
+        (is (< (v3-distance centroid (vec3 2 2.5d0 5)) 1d-12) "centroid from ~a" apex)))))
+
+(test polyhedron-centroid-weighs-by-the-density
+  ;; one point per tetrahedron integrates a linear density exactly, so the
+  ;; mass of rho = 1 + x over the unit cube is 3/2; the first moment is
+  ;; quadratic, so the weighted centroid (exact x = 5/9) is approximate
+  (let ((box (box-polyhedron (vec3 0 0 0) (vec3 1 1 1))))
+    (multiple-value-bind (centroid mass)
+        (polyhedron-centroid box (vec3 0.5d0 0.5d0 0.5d0) (lambda (p) (+ 1 (aref p 0))))
+      (is (< (abs (- mass 1.5d0)) 1d-12))
+      (is (< (abs (- (aref centroid 0) 5/9)) 0.02d0))
+      (is (< 0.5d0 (aref centroid 0))))
+    (is (equalp (polyhedron-centroid box (vec3 0.2d0 0.3d0 0.4d0))
+                (polyhedron-centroid box (vec3 0.2d0 0.3d0 0.4d0) (constantly 2d0))))
+    (signals error (polyhedron-centroid box (vec3 0.5d0 0.5d0 0.5d0) (constantly 0d0)))))
+
+(test voronoi-3d-centroids-balance-the-box
+  ;; sum of volume x centroid over the cells is the box's first moment
+  (let* ((lo (vec3 0 0 0)) (hi (vec3 1 2 0.5d0))
+         (tess (make-voronoi-3d-tessellation (uniform-seeds 200 lo hi :seed 5) :lo lo :hi hi))
+         (moment (vec3 0 0 0)))
+    (dolist (id (cell-ids tess))
+      (let ((c (cell-centroid tess id)))
+        (is (= 3 (length c)))
+        (dotimes (k 3) (incf (aref moment k) (* (cell-area tess id) (aref c k))))))
+    (is (< (v3-distance moment (vec3 0.5d0 1d0 0.25d0)) 1d-12))
+    (is (equalp (cell-centroid tess 7) (cell-reading-point tess 7)))
+    (is (not (equalp (cell-point tess 7) (cell-reading-point tess 7))) "the seed is not the centroid")))
+
+(test lloyd-relax-seeds-moves-seeds-toward-their-centroids
+  (let* ((lo (vec3 0 0 0)) (hi (vec3 1 1 1))
+         (seeds (uniform-seeds 300 lo hi :seed 8)))
+    (flet ((mean-offset (seeds)
+             (let ((tess (make-voronoi-3d-tessellation seeds :lo lo :hi hi)))
+               (/ (loop for id in (cell-ids tess)
+                        sum (v3-distance (cell-point tess id) (cell-centroid tess id)))
+                  (cell-count tess)))))
+      (let ((relaxed (lloyd-relax-seeds seeds lo hi :iterations 5 :workers 2)))
+        (is (= 300 (length relaxed)))
+        (is (< (mean-offset relaxed) (* 0.3d0 (mean-offset seeds))))
+        (is (equalp relaxed (lloyd-relax-seeds seeds lo hi :iterations 5 :workers 1))
+            "independent of the number of workers")
+        (is (equalp seeds (uniform-seeds 300 lo hi :seed 8)) "the input is left alone")
+        (is (equalp seeds (lloyd-relax-seeds seeds lo hi :iterations 0)))
+        (signals error (lloyd-relax-seeds seeds lo hi :iterations -1))))))
+
+(test lloyd-relax-seeds-keeps-fixed-seeds-in-place
+  (let* ((lo (vec3 0 0 0)) (hi (vec3 1 1 1))
+         (seeds (uniform-seeds 120 lo hi :seed 2))
+         (relaxed (lloyd-relax-seeds seeds lo hi :iterations 3 :fixed (lambda (i) (< i 5)))))
+    (dotimes (i 5) (is (equalp (svref seeds i) (svref relaxed i)) "seed ~a" i))
+    (is (notany #'equalp (subseq seeds 5) (subseq relaxed 5)))))
+
+(test density-weighted-lloyd-keeps-the-grading
+  ;; spacing doubles across x, so the half x < 0.5 should hold 74% of the
+  ;; seeds (density 1/h^3). Measured 2026-12-09 (1,755 seeds): 73.5% drawn;
+  ;; after 10 iterations 73.0% weighted by h^-5, 71.3% unweighted (70.0%
+  ;; after 20 - unweighted Lloyd evens the cells out)
+  (let* ((lo (vec3 0 0 0)) (hi (vec3 1 1 1))
+         (spacing (lambda (p) (+ 0.06d0 (* 0.06d0 (aref p 0)))))
+         (seeds (graded-seeds lo hi spacing :grading 0.1d0 :seed 4)))
+    (flet ((fine-share (seeds) (/ (count-if (lambda (p) (< (aref p 0) 0.5d0)) seeds) (length seeds))))
+      (let ((weighted (lloyd-relax-seeds seeds lo hi :spacing spacing :iterations 10))
+            (plain (lloyd-relax-seeds seeds lo hi :iterations 10)))
+        (is (< (abs (- (fine-share weighted) (fine-share seeds))) 0.01d0))
+        (is (< (fine-share plain) (- (fine-share seeds) 0.02d0)))))))
 
 (test voronoi-cells-fill-the-box-and-close
   (let* ((lo (vec3 0 0 0)) (hi (vec3 1 2 0.5d0))

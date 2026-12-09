@@ -5,8 +5,10 @@
 ;;; Mass conservation alone does not show that diffusion is right: the
 ;;; CA-grown geometry conserved mass to round-off while diffusing about 10x
 ;;; too fast (PLAN.md, Phase 1). These functions measure a run against a
-;;; known solution instead. Every field is sampled at CELL-POSITION, the
-;;; point where a cell-centred scheme holds its value.
+;;; known solution instead. Every field is sampled at CELL-READING-POINT:
+;;; the cell's centroid where the tessellation records one (3D Voronoi
+;;; meshes, where the seed sits off the centroid and reading there is biased
+;;; on graded meshes - methods doc, the grading bias), else its value point.
 ;;;
 ;;; The reference problem is a Gaussian spreading under pure diffusion in
 ;;; 2D. An initial Gaussian of width s0 stays Gaussian, with width
@@ -38,8 +40,8 @@ y), of points (x . y); in 3D for a CENTRE #(x y z), of points #(x y z)."
   "Return a list of (area position value) for every cell of WORLD, with
 VALUE the concentration of SPECIES-NAME - a species name, or a
 \(:PER name water-name) pore-water reference (CONCENTRATION-OF) - and
-POSITION the cell's value point (CELL-VALUE-POINT: (x . y) in 2D, #(x y z)
-in 3D)."
+POSITION the point at which to read the cell (CELL-READING-POINT: (x . y)
+in 2D, #(x y z) in 3D, the centroid on 3D Voronoi meshes)."
   (let* ((tess (mechanistic-world-tessellation world))
          (index (mechanistic-world-cell-index world))
          (state (mechanistic-world-state world))
@@ -55,7 +57,7 @@ in 3D)."
                       (lambda (i) (aref state i s))))))
     (loop for i below (cell-index-count index)
           for id = (index->cell-id index i)
-          collect (list (cell-area tess id) (cell-value-point tess id) (funcall value i)))))
+          collect (list (cell-area tess id) (cell-reading-point tess id) (funcall value i)))))
 
 (defun species-mass (world species)
   "Return the total amount of SPECIES in WORLD - one species name, or a list
@@ -68,7 +70,7 @@ concentration times cell area."
 (defun species-mean-squared-distance (world species centre)
   "Return the mass-weighted mean squared distance from the point CENTRE of
 SPECIES in WORLD - one species name, or a list of names pooled together -
-each cell's mass taken to sit at its value point (CELL-VALUE-POINT)."
+each cell's mass taken to sit at its reading point (CELL-READING-POINT)."
   (let ((cells (mapcan (lambda (name) (species-cells world name))
                        (alexandria:ensure-list species))))
     (/ (loop for (area position value) in cells
@@ -77,9 +79,9 @@ each cell's mass taken to sit at its value point (CELL-VALUE-POINT)."
 
 (defun relative-l2-error (world species-name field &key (where (constantly t)))
   "Return the area-weighted relative L2 error of SPECIES-NAME in WORLD
-against FIELD, a function of a point evaluated at each value point
-\(CELL-VALUE-POINT): sqrt(sum A (c - f)^2 / sum A f^2), over the cells
-whose value point satisfies the predicate WHERE (default: every cell)."
+against FIELD, a function of a point evaluated at each reading point
+\(CELL-READING-POINT): sqrt(sum A (c - f)^2 / sum A f^2), over the cells
+whose reading point satisfies the predicate WHERE (default: every cell)."
   (let ((cells (remove-if-not (lambda (cell) (funcall where (second cell)))
                               (species-cells world species-name))))
     (sqrt (/ (loop for (area position value) in cells

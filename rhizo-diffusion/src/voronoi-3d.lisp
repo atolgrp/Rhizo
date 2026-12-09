@@ -207,6 +207,31 @@ vertices) to each face, area x height / 3."
           when (cddr vertices)
             sum (/ (abs (v3-dot (newell-normal vertices) (v3- (first vertices) p))) 6d0))))
 
+(defun polyhedron-centroid (faces apex &optional density)
+  "Return (values centroid mass) of the convex polyhedron FACES, from the
+tetrahedra fanned from APEX (a VEC3 inside it or on its boundary) over a
+triangle fan of each face, each weighted by its volume, times DENSITY (a
+function of a VEC3) at its own centroid when DENSITY is given. Without
+DENSITY the centroid is exact and MASS is the volume; with it, the
+one-point rule per tetrahedron is second-order accurate. The CENTROID is
+a fresh VEC3. Signals an error for a polyhedron of zero mass."
+  (let ((mass 0d0) (sum (vec3 0 0 0)))
+    (dolist (face faces)
+      (let ((vertices (polyhedron-face-vertices face)))
+        (when (cddr vertices)
+          (loop with v0 = (first vertices)
+                for (a b) on (rest vertices)
+                while b
+                do (let* ((volume (/ (abs (v3-dot (v3-cross (v3- a v0) (v3- b v0)) (v3- apex v0))) 6d0))
+                          (centre (map 'vec3 (lambda (p q r s) (* 0.25d0 (+ p q r s))) apex v0 a b))
+                          (weight (if density (* volume (float (funcall density centre) 1d0)) volume)))
+                     (incf mass weight)
+                     (dotimes (k 3) (incf (aref sum k) (* weight (aref centre k)))))))))
+    (unless (plusp mass)
+      (error "POLYHEDRON-CENTROID: the polyhedron has no ~:[volume~;mass~]" density))
+    (dotimes (k 3) (setf (aref sum k) (/ (aref sum k) mass)))
+    (values sum mass)))
+
 (defun polyhedron-max-distance (faces point)
   "Return the largest distance from POINT to a vertex of FACES (0 for none)."
   (loop for face in faces
@@ -329,15 +354,23 @@ none coincide; signals an error otherwise."
                    (or distance (reduce #'max (v3- hi lo)))))
        (alexandria:iota (length seeds))))
 
+(defstruct (cell-geometry (:constructor make-cell-geometry (volume centroid faces)))
+  "What the 3D builder keeps of a Voronoi cell: its VOLUME, its CENTROID (a
+VEC3) and FACES, a list of (label . area), one per face."
+  volume centroid faces)
+
 (defun voronoi-cell-geometry (faces seed)
-  "Return the fresh summary (volume . face-areas) of the Voronoi cell FACES
-of SEED: its POLYHEDRON-VOLUME from SEED and a list of (label . area), one
-per face in the order of FACES. The builder keeps this instead of the
-polyhedron, which takes about five times the memory."
-  (cons (polyhedron-volume faces seed)
-        (mapcar (lambda (face)
-                  (cons (polyhedron-face-label face) (face-polygon-area (polyhedron-face-vertices face))))
-                faces)))
+  "Return a fresh CELL-GEOMETRY of the Voronoi cell FACES of SEED: its
+POLYHEDRON-VOLUME from SEED, its POLYHEDRON-CENTROID (fanned from SEED,
+which lies inside its own cell) and a list of (label . area), one per face
+in the order of FACES. The builder keeps this instead of the polyhedron,
+which takes about five times the memory."
+  (make-cell-geometry (polyhedron-volume faces seed)
+                      (polyhedron-centroid faces seed)
+                      (mapcar (lambda (face)
+                                (cons (polyhedron-face-label face)
+                                      (face-polygon-area (polyhedron-face-vertices face))))
+                              faces)))
 
 (defun voronoi-face-areas (geometries seeds)
   "Return a fresh EQUAL hash-table (i . j), i < j -> the area of the face
@@ -348,8 +381,8 @@ bisector touching at an edge or corner, up to round-off - are left out.
 Signals an error when the two cells disagree by more than 1e-9 (d^2 +
 area)."
   (let ((pairs (make-hash-table :test 'equal)))
-    (loop for (nil . faces) across geometries for i from 0
-          do (loop for (j . area) in faces
+    (loop for geometry across geometries for i from 0
+          do (loop for (j . area) in (cell-geometry-faces geometry)
                    when (integerp j)
                      do (let ((entry (or (gethash (cons (min i j) (max i j)) pairs)
                                          (setf (gethash (cons (min i j) (max i j)) pairs) (cons 0d0 0d0)))))
@@ -375,44 +408,53 @@ plane. Faces of zero area are left out."
         collect (multiple-value-bind (axis sign) (side-axis side)
                   (let ((plane (aref (if (minusp sign) lo hi) axis)))
                     (cons side
-                          (loop for (nil . faces) across geometries for i from 0
-                                for area = (or (cdr (assoc side faces)) 0d0)
+                          (loop for geometry across geometries for i from 0
+                                for area = (or (cdr (assoc side (cell-geometry-faces geometry))) 0d0)
                                 when (plusp area)
                                   collect (list i area (abs (- plane (aref (svref seeds i) axis))))))))))
+
+(defun map-voronoi-cells (function seeds lo hi workers)
+  "Return a fresh vector holding, for each seed i of SEEDS (a vector of
+VEC3), (FUNCALL FUNCTION faces seed) for its VORONOI-CELL faces in the box
+LO-HI. The cells are built on WORKERS threads (CALL-WITH-KERNEL; each on
+its own, so the result does not depend on WORKERS), and only FUNCTION's
+result is kept. Signals an error for a seed not strictly inside the box
+or coinciding seeds (CHECK-VORONOI-SEEDS)."
+  (let* ((tree (make-kd-tree seeds))
+         (nearest (check-voronoi-seeds seeds tree lo hi))
+         (box (box-polyhedron lo hi)))
+    (call-with-kernel
+     (lambda ()
+       (lparallel:pmap 'vector
+                       (lambda (i)
+                         (let ((seed (svref seeds i)))
+                           (funcall function (voronoi-cell i seeds tree box (aref nearest i)) seed)))
+                       (alexandria:iota (length seeds))))
+     :workers workers)))
 
 (defun make-voronoi-3d-tessellation (seeds &key (lo (vec3 0 0 0)) hi (workers 4))
   "Return the finite-volume HASH-GRAPH-TESSELLATION of the exact Voronoi
 diagram of SEEDS (a sequence of 3D points) clipped to the box with corners
 LO and HI: cell i is seed i's region, its value point the seed, CELL-AREA
-its volume, EDGE-LENGTH the area of a shared face and EDGE-WEIGHT and
-FACE-DISTANCE the seed distance, and BOUNDARY-FACES the faces on the six
-box sides (y the depth axis, growing downward). The cells are built on
-WORKERS threads (CALL-WITH-KERNEL; each cell on its own, so the result
-does not depend on WORKERS), each reduced to its VORONOI-CELL-GEOMETRY as
-soon as it is clipped. Signals an error for a seed not strictly inside the
-box, for coinciding seeds, or if two cells disagree on a shared face."
+its volume, CELL-CENTROID its centroid, EDGE-LENGTH the area of a shared
+face and EDGE-WEIGHT and FACE-DISTANCE the seed distance, and
+BOUNDARY-FACES the faces on the six box sides (y the depth axis, growing
+downward). The cells are built on WORKERS threads (MAP-VORONOI-CELLS),
+each reduced to its VORONOI-CELL-GEOMETRY as soon as it is clipped.
+Signals an error for a seed not strictly inside the box, for coinciding
+seeds, or if two cells disagree on a shared face."
   (unless hi (error "MAKE-VORONOI-3D-TESSELLATION: give the box's far corner :HI"))
   (let* ((seeds (map 'vector #'as-vec3 seeds))
          (lo (as-vec3 lo)) (hi (as-vec3 hi))
          (n (length seeds))
-         (tree (make-kd-tree seeds))
-         (nearest (check-voronoi-seeds seeds tree lo hi))
-         (box (box-polyhedron lo hi))
-         (geometries (call-with-kernel
-                      (lambda ()
-                        (lparallel:pmap 'vector
-                                        (lambda (i)
-                                          (voronoi-cell-geometry (voronoi-cell i seeds tree box (aref nearest i))
-                                                                 (svref seeds i)))
-                                        (alexandria:iota n)))
-                      :workers workers))
+         (geometries (map-voronoi-cells #'voronoi-cell-geometry seeds lo hi workers))
          (face-areas (voronoi-face-areas geometries seeds))
          (adjacency (make-hash-table :test 'equal))
          (volumes (make-hash-table :test 'equal))
          (edge-lengths (make-hash-table :test 'equal)))
     (dotimes (i n)
       (ensure-cell! adjacency i)
-      (setf (gethash i volumes) (car (aref geometries i))))
+      (setf (gethash i volumes) (cell-geometry-volume (aref geometries i))))
     (maphash (lambda (pair area)
                (destructuring-bind (i . j) pair
                  (add-edge! adjacency i j (point-distance (svref seeds i) (svref seeds j)))
@@ -420,6 +462,8 @@ box, for coinciding seeds, or if two cells disagree on a shared face."
              face-areas)
     (make-fv-tessellation adjacency :cell-areas volumes :edge-lengths edge-lengths
                                     :cell-positions (positions-table (alexandria:iota n) (lambda (i) (svref seeds i)))
+                                    :cell-centroids (positions-table (alexandria:iota n)
+                                                                     (lambda (i) (cell-geometry-centroid (aref geometries i))))
                                     :boundary-faces (voronoi-boundary-faces geometries seeds lo hi))))
 
 ;;; Seeds. A Voronoi mesh is only as fine as its seeds are dense: one seed
@@ -490,6 +534,49 @@ faster than GRADING (a candidate where h is below its box's bound)."
                                  (push p seeds)))))))))))
       (fill-box lo hi))
     (coerce (nreverse seeds) 'vector)))
+
+;;; Relaxing the seeds (methods doc, the grading bias). The finite-volume
+;;; balance holds cell means, the two-point flux treats each value as the
+;;; seed's, and on a graded mesh the two points differ systematically:
+;;; Poisson seeds sit 0.20 h from their centroids, and the local mean of
+;;; that offset is about 0.55 h |grad h| toward the coarse side, which reads
+;;; as a -0.55 h |grad h| |grad c| / c bias at the seeds (measured 2026-12-09:
+;;; -1.9% at grading 0.1 around a point source). Lloyd's algorithm moves
+;;; each seed to its cell's centroid and rebuilds, converging to a
+;;; centroidal Voronoi tessellation (Lloyd 1982; Du, Faber and Gunzburger
+;;; 1999). Unweighted, it evens the cells out and erodes the grading; with
+;;; the centroid weighted by a density rho, a centroidal tessellation in d
+;;; dimensions has local spacing proportional to rho^(-1/(d+2)) (Gersho
+;;; 1979; Du et al. 1999), so rho = h^-5 keeps the spacing h of
+;;; GRADED-SEEDS. Measured on 64-96k cells: the random seed-centroid offset
+;;; falls from 0.20 h to 0.044 h after 3 iterations, 0.018 h after 10 and
+;;; 0.011 h after 20. The systematic offset stays (a weighted centroidal
+;;; seed sits at its density-weighted centroid, not its centroid), so read
+;;; values at CELL-CENTROID: band means then agree with the exact solution
+;;; to 0.1-0.5%, and no cell beyond the source's neighbourhood is off by
+;;; 2% after 10 iterations.
+
+(defun lloyd-relax-seeds (seeds lo hi &key spacing (iterations 10) fixed (workers 4))
+  "Return a fresh vector of SEEDS (3D points in the box LO-HI), in the same
+order, after ITERATIONS steps of Lloyd's algorithm: every seed moves to the
+centroid of its Voronoi cell weighted by the density h^-5, h = SPACING (a
+function of a VEC3, as given to GRADED-SEEDS, so that the relaxed mesh
+keeps that spacing; NIL for unit density, which evens cells out), except
+those whose index FIXED (a predicate, NIL for none) is true of, which stay
+put - a point source's seed, say. Each step builds every cell on WORKERS
+threads (MAP-VORONOI-CELLS), so it costs about one mesh build. A cell's
+centroid lies inside it, so seeds stay strictly inside the box and
+distinct. For a root mesh, relax before CONFORM-SEEDS-TO-CYLINDER: the
+surface pairs must keep their mirrored positions."
+  (let ((seeds (map 'vector #'as-vec3 seeds))
+        (density (when spacing (lambda (p) (expt (float (funcall spacing p) 1d0) -5)))))
+    (when (minusp iterations)
+      (error "LLOYD-RELAX-SEEDS: ~a iterations" iterations))
+    (dotimes (step iterations seeds)
+      (let ((centroids (map-voronoi-cells (lambda (faces seed) (polyhedron-centroid faces seed density))
+                                          seeds (as-vec3 lo) (as-vec3 hi) workers)))
+        (setf seeds (map 'vector (lambda (i seed centroid) (if (and fixed (funcall fixed i)) seed centroid))
+                         (alexandria:iota (length seeds)) seeds centroids))))))
 
 ;;; A cylindrical root (PLAN.md, Phase 6, step 4). Its surface is made to
 ;;; lie on cell faces by seeding it in mirrored pairs: one seed at R - delta

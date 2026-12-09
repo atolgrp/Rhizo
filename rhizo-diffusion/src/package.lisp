@@ -15,6 +15,8 @@
    #:cell-point
    #:spatial-dimension
    #:cell-value-point
+   #:cell-centroid
+   #:cell-reading-point
    #:point-coordinate
    #:boundary-point
    #:nearest-cell
@@ -400,6 +402,11 @@
    #:clip-polyhedron
    #:voronoi-cell
    #:voronoi-cell-geometry
+   #:cell-geometry-volume
+   #:cell-geometry-centroid
+   #:cell-geometry-faces
+   #:polyhedron-centroid
+   #:lloyd-relax-seeds
    #:make-voronoi-3d-tessellation
    #:uniform-seeds
    #:graded-seeds

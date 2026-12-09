@@ -313,3 +313,22 @@ can be checked precisely. Small enough to check everything by hand."
     (is (equal (cell-position rect 4) (cell-value-point rect 4)))
     (is (equalp (cell-point box 10) (cell-value-point box 10)))
     (is (= 3 (length (cell-value-point box 10))))))
+
+(test cell-reading-point-falls-back-to-the-value-point-without-centroids
+  ;; builders that record no centroids read at their value points, as before
+  (let ((rect (make-rectangular-tessellation 3 2 :dx 2d0))
+        (box (make-box-tessellation 3 2 2 :dx 2d0)))
+    (is (null (cell-centroid rect 4)))
+    (is (null (cell-centroid box 10)))
+    (is (equal (cell-value-point rect 4) (cell-reading-point rect 4)))
+    (is (equalp (cell-value-point box 10) (cell-reading-point box 10)))))
+
+(test cell-centroid-returns-a-fresh-copy-and-refuses-unknown-cells
+  (let* ((adjacency (make-hash-table :test 'equal))
+         (centroids (make-hash-table :test 'equal)))
+    (ensure-cell! adjacency "a")
+    (setf (gethash "a" centroids) (make-array 3 :element-type 'double-float :initial-contents '(1d0 2d0 3d0)))
+    (let ((tess (make-hash-graph-tessellation adjacency :cell-centroids centroids)))
+      (setf (aref (cell-centroid tess "a") 0) 9d0)
+      (is (equalp #(1d0 2d0 3d0) (cell-centroid tess "a")))
+      (signals error (cell-centroid tess "b")))))

@@ -177,13 +177,14 @@ species. Infinity if nothing diffuses."
 (defun field-initial-state (tessellation fields)
   "Return a function of one cell-id, suitable as MAKE-MECHANISTIC-WORLD's
 :INITIAL-STATE, giving the alist (species-name . value) obtained by
-evaluating each field at the cell's value point (CELL-VALUE-POINT). FIELDS
-is an alist (species-name . function of a point), the point (x . y) in 2D
-and #(x y z) in 3D. Sampling at the value point
-rather than averaging over the cell is what a cell-centred scheme assumes;
-it is second-order accurate for smooth fields."
+evaluating each field at the cell's reading point (CELL-READING-POINT:
+the centroid on 3D Voronoi meshes, else the value point). FIELDS is an
+alist (species-name . function of a point), the point (x . y) in 2D and
+#(x y z) in 3D. The state holds cell means, and the value at the centroid
+is the cell mean to second order for smooth fields (the midpoint rule);
+at an off-centre seed it is only first order."
   (lambda (id)
-    (let ((point (cell-value-point tessellation id)))
+    (let ((point (cell-reading-point tessellation id)))
       (mapcar (lambda (entry) (cons (car entry) (funcall (cdr entry) point))) fields))))
 
 ;;; Water flow through the world (PLAN.md, Phase 5). A flow field is a
