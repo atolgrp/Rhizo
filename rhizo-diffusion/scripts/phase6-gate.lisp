@@ -448,7 +448,7 @@ a row."
                                  (format t "  ~30a ~8d   not built: needs ~~~d MB at ~,1f kB/cell, ~d MB free (the desktop holds the rest)~%"
                                          label n (round needed) *peak-kb-per-cell* (round free))
                                  (finish-output)
-                                 '())
+                                 (list (list :label label :cells n :needed needed :free free)))
                                (let ((radius radius) (seeds seeds) (lo lo) (hi hi))
                                  (list (cost-row label
                                                  (lambda ()
@@ -457,10 +457,14 @@ a row."
                                                  (vec3 (+ radius (* 2 h-s)) 0 (/ length 2)) (* 3 h-s)))))))))))
   (dump-json "phase6-cost"
              (vec (mapcar #'plist-alist rows)))
-  (let ((largest (car (last (sort (copy-list rows) #'< :key (lambda (r) (getf r :cells)))))))
+  (let* ((skipped (remove-if-not (lambda (r) (getf r :needed)) rows))
+         (rows (set-difference rows skipped))
+         (largest (car (last (sort (copy-list rows) #'< :key (lambda (r) (getf r :cells)))))))
     (format t "  per cell at the largest mesh (~d cells): build ~,2f ms, mesh ~,2f kB, peak ~,1f kB~%"
             (getf largest :cells) (/ (* 1000 (getf largest :build)) (getf largest :cells))
-            (getf largest :kb-per-cell) (/ (* 1024 (getf largest :peak)) (getf largest :cells))))
-  (verdict (< (reduce #'max rows :key (lambda (r) (getf r :peak))) 12000) "the Phase 7-8 meshes fit in 12 GB: peak ~d MB"
-           (round (reduce #'max rows :key (lambda (r) (getf r :peak))))))
+            (getf largest :kb-per-cell) (/ (* 1024 (getf largest :peak)) (getf largest :cells)))
+    (verdict (and (null skipped) (< (reduce #'max rows :key (lambda (r) (getf r :peak))) 12000))
+           "the Phase 7-8 meshes fit: built meshes peak at ~d MB~:[~;; not built for lack of free memory: ~:*~{~a (~d cells, ~~~d MB)~^, ~}~]"
+           (round (reduce #'max rows :key (lambda (r) (getf r :peak))))
+           (loop for r in skipped nconc (list (getf r :label) (getf r :cells) (round (getf r :needed)))))))
 (finish-output))
