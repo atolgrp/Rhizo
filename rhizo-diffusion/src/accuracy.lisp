@@ -18,15 +18,21 @@
 ;;; nearest edge).
 
 (defun gaussian-field (centre sigma)
-  "Return the function of a point (x . y) giving the 2D Gaussian of width
-SIGMA centred at CENTRE, normalised to unit integral over the plane: the
-fundamental solution of the diffusion equation with SIGMA^2 = 2 D t."
-  (let ((cx (float (car centre) 1.0d0))
-        (cy (float (cdr centre) 1.0d0))
-        (two-s2 (* 2.0d0 sigma sigma)))
-    (lambda (p)
-      (let ((dx (- (car p) cx)) (dy (- (cdr p) cy)))
-        (/ (exp (- (/ (+ (* dx dx) (* dy dy)) two-s2))) (* pi two-s2))))))
+  "Return the function of a point giving the Gaussian of width SIGMA
+centred at CENTRE, normalised to unit integral: the fundamental solution
+of the diffusion equation with SIGMA^2 = 2 D t. In 2D for a CENTRE (x .
+y), of points (x . y); in 3D for a CENTRE #(x y z), of points #(x y z)."
+  (let ((two-s2 (* 2.0d0 sigma sigma)))
+    (if (consp centre)
+        (let ((cx (float (car centre) 1.0d0))
+              (cy (float (cdr centre) 1.0d0)))
+          (lambda (p)
+            (let ((dx (- (car p) cx)) (dy (- (cdr p) cy)))
+              (/ (exp (- (/ (+ (* dx dx) (* dy dy)) two-s2))) (* pi two-s2)))))
+        (let ((c (double-float-point centre))
+              (norm (expt (* pi two-s2) -1.5d0)))
+          (lambda (p)
+            (* norm (exp (- (/ (expt (point-distance p c) 2) two-s2)))))))))
 
 (defun species-cells (world species-name)
   "Return a list of (area position value) for every cell of WORLD, with
@@ -62,7 +68,7 @@ concentration times cell area."
 (defun species-mean-squared-distance (world species centre)
   "Return the mass-weighted mean squared distance from the point CENTRE of
 SPECIES in WORLD - one species name, or a list of names pooled together -
-each cell's mass taken to sit at its CELL-POSITION."
+each cell's mass taken to sit at its value point (CELL-VALUE-POINT)."
   (let ((cells (mapcan (lambda (name) (species-cells world name))
                        (alexandria:ensure-list species))))
     (/ (loop for (area position value) in cells
@@ -71,9 +77,9 @@ each cell's mass taken to sit at its CELL-POSITION."
 
 (defun relative-l2-error (world species-name field &key (where (constantly t)))
   "Return the area-weighted relative L2 error of SPECIES-NAME in WORLD
-against FIELD, a function of a point evaluated at each CELL-POSITION:
-sqrt(sum A (c - f)^2 / sum A f^2), over the cells whose CELL-POSITION
-satisfies the predicate WHERE (default: every cell)."
+against FIELD, a function of a point evaluated at each value point
+\(CELL-VALUE-POINT): sqrt(sum A (c - f)^2 / sum A f^2), over the cells
+whose value point satisfies the predicate WHERE (default: every cell)."
   (let ((cells (remove-if-not (lambda (cell) (funcall where (second cell)))
                               (species-cells world species-name))))
     (sqrt (/ (loop for (area position value) in cells
@@ -81,13 +87,16 @@ satisfies the predicate WHERE (default: every cell)."
              (loop for (area position nil) in cells
                    sum (* area (expt (funcall field position) 2)))))))
 
-(defun observed-order (coarse-error fine-error cell-ratio)
-  "Return the observed order of convergence between two runs in 2D, where
-the fine mesh has CELL-RATIO times as many cells, so a cell side
-SQRT(CELL-RATIO) times smaller: log(coarse/fine) / log(sqrt(cell-ratio)).
-Second order gives 2."
+(defun observed-order (coarse-error fine-error cell-ratio &optional (dimension 2))
+  "Return the observed order of convergence between two runs in DIMENSION
+\(2 or 3), where the fine mesh has CELL-RATIO times as many cells, so a
+cell side CELL-RATIO^(1/DIMENSION) times smaller: log(coarse/fine) /
+log(cell-ratio^(1/dimension)). Second order gives 2."
   ;; FLOAT first: (SQRT 4) of an integer is a single-float
-  (/ (log (/ coarse-error fine-error)) (log (sqrt (float cell-ratio 1.0d0)))))
+  (/ (log (/ coarse-error fine-error))
+     (log (if (= dimension 2)
+              (sqrt (float cell-ratio 1.0d0))
+              (expt (float cell-ratio 1.0d0) (/ 1d0 dimension))))))
 
 (defun gaussian-spreading-error (tessellation &key centre sigma-start sigma-end
                                                     (diffusivity 1.0d0)
@@ -99,7 +108,7 @@ STABLE-TIMESTEP. SCHEME is :EXPLICIT (DIFFUSION-SUBSTEP!; a factor above 1
 is unstable) or :IMPLICIT (IMPLICIT-DIFFUSION-SUBSTEP!). Returns a plist:
   :L2         relative L2 error against the analytic Gaussian at the end
   :D-EFF      effective diffusivity, from the growth of the mean squared
-              distance (4 D t in 2D)
+              distance (4 D t in 2D, 6 D t in 3D)
   :MASS-ERROR relative change in total mass (pass/fail: round-off only)
   :STEPS      number of explicit steps taken"
   (let* ((duration (/ (- (* sigma-end sigma-end) (* sigma-start sigma-start))
@@ -118,7 +127,8 @@ is unstable) or :IMPLICIT (IMPLICIT-DIFFUSION-SUBSTEP!). Returns a plist:
      (lambda ()
        (dotimes (k steps) (scheme-diffusion-substep! world dt))))
     (list :l2 (relative-l2-error world :c (gaussian-field centre sigma-end))
-          :d-eff (/ (- (species-mean-squared-distance world :c centre) r2-0) (* 4.0d0 duration))
+          :d-eff (/ (- (species-mean-squared-distance world :c centre) r2-0)
+                    (* (if (= 3 (spatial-dimension tessellation)) 6.0d0 4.0d0) duration))
           :mass-error (/ (abs (- (species-mass world :c) mass-0)) (abs mass-0))
           :steps steps)))
 

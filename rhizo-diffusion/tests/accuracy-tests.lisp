@@ -170,3 +170,30 @@
                 :species (list (make-species :name :c) (water-species)) :reactions '() :dt 1d0
                 :initial-state '((:c . 3d0) (:water . 0.5d0)))))
     (is (equal '(6d0 6d0) (mapcar #'third (species-cells world '(:per :c :water)))))))
+
+;;; Accuracy measurements in 3D (PLAN.md, Phase 6 gate).
+
+(test gaussian-field-in-3d-is-the-normalised-heat-kernel
+  (let* ((sigma 0.08d0)
+         (g (gaussian-field (vec3 0.5d0 0.5d0 0.5d0) sigma))
+         (peak (expt (* 2 pi sigma sigma) -1.5d0))
+         (box (make-box-tessellation 40 40 40 :dx 0.025d0 :dy 0.025d0 :dz 0.025d0)))
+    (is (< (abs (- peak (funcall g (vec3 0.5d0 0.5d0 0.5d0)))) (* 1d-14 peak)))
+    (is (< (abs (- (* peak (exp -0.5d0)) (funcall g (vec3 0.5d0 0.58d0 0.5d0)))) (* 1d-14 peak)))
+    (is (< (abs (- 1d0 (loop for id in (cell-ids box)
+                             sum (* (cell-area box id) (funcall g (cell-point box id))))))
+           1d-6)
+        "unit integral over the box (midpoint sum)")))
+
+(test observed-order-in-3d
+  ;; 8x the cells halves the cell side in 3D
+  (is (< (abs (- 2d0 (observed-order 0.08d0 0.02d0 8 3))) 1d-12))
+  (is (< (abs (- 1d0 (observed-order 0.04d0 0.02d0 8 3))) 1d-12)))
+
+(test gaussian-spreading-on-a-3d-box-grid
+  ;; the mean squared distance grows as 6 D t in 3D
+  (let ((run (gaussian-spreading-error (make-box-tessellation 24 24 24 :dx (/ 24d0) :dy (/ 24d0) :dz (/ 24d0))
+                                       :centre (vec3 0.5d0 0.5d0 0.5d0) :sigma-start 0.08d0 :sigma-end 0.12d0)))
+    (is (< (getf run :mass-error) 1d-12))
+    (is (< (abs (- 1d0 (getf run :d-eff))) 0.01d0) "D_eff ~a" (getf run :d-eff))
+    (is (< (getf run :l2) 0.05d0) "L2 ~a" (getf run :l2))))
