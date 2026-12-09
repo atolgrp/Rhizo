@@ -187,3 +187,33 @@
                               (apply-implicit-matrix stencil (face-coefficients stencil 5d0 d)
                                                      (capacity-diagonal stencil kappa) x)))
            1d-12))))
+
+;;; Steady states solved directly (PLAN.md, Phase 6: point-source and root
+;;; references need the steady field, not a long run toward it).
+
+(test steady-state-of-a-uniform-source-in-a-closed-box-is-source-over-decay
+  (let* ((tess (make-box-tessellation 4 3 2 :dx 0.5d0))
+         (c (steady-state-concentrations tess 2d0 0.25d0 (constantly 3d0))))
+    (is (every (lambda (x) (< (abs (- x 12d0)) 1d-10)) c))))
+
+(test steady-state-balances-production-and-decay
+  ;; every row of K sums to zero: sum A k C = sum A S at the solution
+  (let* ((tess (make-voronoi-3d-tessellation (uniform-seeds 300 (vec3 0 0 0) (vec3 1 1 1) :seed 6) :hi (vec3 1 1 1)))
+         (index (make-cell-index tess))
+         (source (lambda (id) (if (< id 5) 10d0 0d0)))
+         (c (steady-state-concentrations tess 0.01d0 0.5d0 source :cell-index index))
+         (produced (loop for id in (cell-ids tess) sum (* (cell-area tess id) (funcall source id))))
+         (decayed (loop for id in (cell-ids tess)
+                        sum (* (cell-area tess id) 0.5d0 (aref c (cell-id->index index id))))))
+    (is (< (abs (- produced decayed)) (* 1d-12 produced)))
+    (is (every (lambda (x) (>= x 0d0)) c) "an M-matrix: no negative concentrations")))
+
+(test steady-state-takes-cell-fields-and-walls
+  ;; a cell with zero diffusivity is a wall: no source, so no signal in it
+  (let* ((tess (make-rectangular-tessellation 5 1))
+         (index (make-cell-index tess))
+         (c (steady-state-concentrations tess (lambda (id) (if (= id 2) 0d0 1d0)) 0.1d0
+                                         (lambda (id) (if (= id 0) 1d0 0d0)) :cell-index index)))
+    (is (= 0d0 (aref c (cell-id->index index 2))))
+    (is (every (lambda (id) (< (aref c (cell-id->index index id)) 1d-300)) '(3 4)) "nothing crosses the wall")
+    (is (> (aref c (cell-id->index index 1)) 0d0))))

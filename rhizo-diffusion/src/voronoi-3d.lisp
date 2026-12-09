@@ -473,3 +473,108 @@ faster than GRADING (a candidate where h is below its box's bound)."
                                  (push p seeds)))))))))))
       (fill-box lo hi))
     (coerce (nreverse seeds) 'vector)))
+
+;;; A cylindrical root (PLAN.md, Phase 6, step 4). Its surface is made to
+;;; lie on cell faces by seeding it in mirrored pairs: one seed at R - delta
+;;; and one at R + delta on the same radial line. The face between such a
+;;; pair is on their bisector, the plane tangent to the cylinder at R, so
+;;; the root surface is a polyhedral cylinder whose area and volume are
+;;; right to O((h/R)^2), where seeds left to chance would give a jagged
+;;; surface. Ordinary seeds are kept out of a band around the surface so
+;;; that the pairs alone shape it. Cells whose seeds lie inside are root:
+;;; walls for solutes, soil for Richards, as in the 2D root runs.
+
+(defun unit-vec3 (v)
+  "Return V scaled to unit length, as a fresh VEC3."
+  (let ((length (v3-norm v)))
+    (when (zerop length) (error "UNIT-VEC3: the zero vector has no direction"))
+    (map 'vec3 (lambda (c) (/ c length)) v)))
+
+(defun cylinder-axial-coordinate (point axis-point direction)
+  "Return how far POINT lies along the axis through AXIS-POINT with
+DIRECTION (need not be a unit vector), measured from AXIS-POINT."
+  (v3-dot (v3- point axis-point) (unit-vec3 direction)))
+
+(defun cylinder-axis-distance (point axis-point direction)
+  "Return the distance from POINT to the axis line through AXIS-POINT with
+DIRECTION (need not be a unit vector)."
+  (let* ((u (unit-vec3 direction))
+         (v (v3- point axis-point))
+         (along (v3-dot v u)))
+    (v3-norm (vec3 (- (aref v 0) (* along (aref u 0)))
+                   (- (aref v 1) (* along (aref u 1)))
+                   (- (aref v 2) (* along (aref u 2)))))))
+
+(defun inside-cylinder-p (point axis-point direction radius &optional length)
+  "Return true when POINT lies within RADIUS of the axis through AXIS-POINT
+with DIRECTION, and, if LENGTH is given, between AXIS-POINT and LENGTH
+along the axis from it."
+  (and (< (cylinder-axis-distance point axis-point direction) radius)
+       (or (null length)
+           (<= 0 (cylinder-axial-coordinate point axis-point direction) length))))
+
+(defun cylinder-root-predicate (tessellation axis-point direction radius &key length)
+  "Return a predicate of a cell id of the 3D TESSELLATION: true for root
+cells, those whose value point lies inside the cylinder (INSIDE-CYLINDER-P
+with AXIS-POINT, DIRECTION, RADIUS and LENGTH). The cells are found once,
+when the predicate is made."
+  (let ((root (make-hash-table :test 'equal)))
+    (dolist (id (cell-ids tessellation))
+      (when (inside-cylinder-p (cell-point tessellation id) axis-point direction radius length)
+        (setf (gethash id root) t)))
+    (lambda (id) (values (gethash id root)))))
+
+(defun perpendicular-basis (direction)
+  "Return (values e1 e2): two unit VEC3s perpendicular to DIRECTION and to
+each other, e2 = u x e1 for u the unit DIRECTION."
+  (let* ((u (unit-vec3 direction))
+         (axis (let ((k (position (reduce #'min u :key #'abs) u :key #'abs)))
+                 (vec3 (if (= k 0) 1 0) (if (= k 1) 1 0) (if (= k 2) 1 0))))
+         (e1 (unit-vec3 (v3-cross u axis))))
+    (values e1 (v3-cross u e1))))
+
+(defun cylinder-surface-seeds (axis-point direction radius length spacing &key (offset 0.25d0))
+  "Return a fresh vector of seeds in mirrored pairs across the surface of
+the cylinder of RADIUS whose axis runs from AXIS-POINT along DIRECTION for
+LENGTH: each pair an inner seed at RADIUS - delta followed by an outer one
+at RADIUS + delta on the same radial line, delta = OFFSET x SPACING. Pairs
+lie in rings of ceiling(2 pi RADIUS / SPACING) around the axis, rings
+about SPACING sqrt(3)/2 apart and turned by half a step in turn, so the
+surface is tiled by near-hexagonal faces about SPACING across. Signals an
+error unless delta is below RADIUS."
+  (let ((delta (* offset spacing)))
+    (unless (< 0 delta radius)
+      (error "CYLINDER-SURFACE-SEEDS: the pair offset ~a must lie between 0 and the radius ~a" delta radius))
+    (multiple-value-bind (e1 e2) (perpendicular-basis direction)
+      (let* ((u (unit-vec3 direction))
+             (n-around (max 3 (ceiling (* 2 pi radius) spacing)))
+             (n-rings (max 1 (ceiling length (* spacing (sqrt 3d0) 0.5d0))))
+             (ring-step (/ length n-rings))
+             (seeds '()))
+        (dotimes (ring n-rings)
+          (let ((along (* (+ ring 0.5d0) ring-step)))
+            (dotimes (m n-around)
+              (let* ((phi (/ (* 2 pi (+ m (if (oddp ring) 0.5d0 0d0))) n-around))
+                     (c (cos phi)) (s (sin phi)))
+                (flet ((at (r)
+                         (let ((p (make-array 3 :element-type 'double-float)))
+                           (dotimes (k 3 p)
+                             (setf (aref p k) (+ (aref axis-point k) (* along (aref u k))
+                                                 (* r (+ (* c (aref e1 k)) (* s (aref e2 k))))))))))
+                  (push (at (- radius delta)) seeds)
+                  (push (at (+ radius delta)) seeds))))))
+        ;; pushed outer last: reverse keeps (inner outer) order within each pair
+        (coerce (nreverse seeds) 'vector)))))
+
+(defun conform-seeds-to-cylinder (seeds axis-point direction radius length spacing
+                                  &key (offset 0.25d0) (band 1d0))
+  "Return a fresh vector of SEEDS with the root cylinder (AXIS-POINT,
+DIRECTION, RADIUS, LENGTH) made to lie on cell faces: the seeds inside it
+or within BAND x SPACING outside it (between the cylinder's ends) are
+dropped, and its CYLINDER-SURFACE-SEEDS at SPACING and OFFSET added after
+the rest. The root cells are then the inner seeds' cells. Assumed: a root
+that ends inside the domain ends in a flat, unconforming cap."
+  (let ((reach (+ radius (* band spacing))))
+    (concatenate 'vector
+                 (remove-if (lambda (p) (inside-cylinder-p (as-vec3 p) axis-point direction reach length)) seeds)
+                 (cylinder-surface-seeds axis-point direction radius length spacing :offset offset))))

@@ -88,6 +88,7 @@
                (:file "soil-hydraulics-tests")
                (:file "rectangular-grid-tests")
                (:file "voronoi-3d-tests")
+               (:file "root-3d-tests")
                (:file "sparse-solver-tests")
                (:file "richards-tests")
                (:file "advection-tests")

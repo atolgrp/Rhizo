@@ -401,6 +401,18 @@
    #:make-voronoi-3d-tessellation
    #:uniform-seeds
    #:graded-seeds
+   #:cylinder-axial-coordinate
+   #:cylinder-axis-distance
+   #:inside-cylinder-p
+   #:cylinder-root-predicate
+   #:cylinder-surface-seeds
+   #:conform-seeds-to-cylinder
+   #:steady-state-concentrations
+   #:cell-values
+   #:cylinder-source-steady-state
+   #:root-surface-density
+   #:richards-problem-uptake
+   #:richards-uptake-weights
    #:voronoi-grid-ids
    #:raster-boundary-faces
 

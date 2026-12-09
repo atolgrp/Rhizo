@@ -46,6 +46,16 @@ DIFFUSIVITY and first-order DECAY-RATE: S / (2 pi D) K0(r / lambda), lambda
   (* (/ source-rate (* 2 pi diffusivity))
      (bessel-k0 (/ r (sqrt (/ diffusivity decay-rate))))))
 
+(defun cylinder-source-steady-state (flux diffusivity decay-rate radius r)
+  "Return the steady concentration at distance R (>= RADIUS) from the axis
+of a cylinder of RADIUS releasing FLUX (amount per unit surface per time)
+into an unbounded medium with DIFFUSIVITY and first-order DECAY-RATE: F
+lambda / D K0(r / lambda) / K1(RADIUS / lambda), lambda = sqrt(D / k), the
+solution with -D dC/dr = F at the surface. A root exuding into soil, and
+the reference for 3D root meshes (PLAN.md, Phase 6, step 4)."
+  (let ((lam (sqrt (/ diffusivity decay-rate))))
+    (* (/ (* flux lam) diffusivity) (/ (bessel-k0 (/ r lam)) (bessel-k1 (/ radius lam))))))
+
 (defun species-column-change (before after s)
   "Return max_i |AFTER[i,S] - BEFORE[i]| / max_i |AFTER[i,S]|, the relative
 change of one species from BEFORE (a column, as from STATE-COLUMN) to

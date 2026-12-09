@@ -261,8 +261,9 @@ predicate ROOT-P (root) and cells that do not (soil) in TESSELLATION."
 
 (defun root-surface-source (tessellation root-p flux)
   "Return a function of a cell id giving the exudation rate per soil volume
-\(nmol/L/s) in that cell: FLUX times the length of its faces with root cells
-\(ROOT-P), divided by its CELL-AREA, for soil cells; zero for root cells."
+\(nmol/L/s) in that cell: FLUX times the length (area, in 3D) of its faces
+with root cells (ROOT-P), divided by its CELL-AREA (volume), for soil
+cells; zero for root cells."
   (lambda (id)
     (if (funcall root-p id)
         0d0
@@ -270,6 +271,13 @@ predicate ROOT-P (root) and cells that do not (soil) in TESSELLATION."
                          when (funcall root-p nb)
                            sum (edge-length tessellation id nb)))
            (cell-area tessellation id)))))
+
+(defun root-surface-density (tessellation root-p)
+  "Return a function of a cell id giving the root surface per unit volume in
+that cell: the ROOT-SURFACE-SOURCE of a unit flux. Spreads what crosses the
+root surface - exudation, water uptake (Richards :ROOT-DENSITY) - over the
+soil cells that touch it; zero in root cells."
+  (root-surface-source tessellation root-p 1d0))
 
 (defun exudate-literature-parameters ()
   "Return a fresh list of the MODEL-PARAMETERs of the root exudate, a

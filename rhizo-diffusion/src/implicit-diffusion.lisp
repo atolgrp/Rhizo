@@ -308,6 +308,41 @@ number of CG iterations."
       (values (if capacity (map '(simple-array double-float (*)) #'* capacity solution) solution)
               iterations))))
 
+;;; Steady states (PLAN.md, Phase 6). A species with first-order decay k
+;;; produced at s per unit volume settles where (k A + K) c = A s: the
+;;; backward Euler matrix with dt = 1 and capacity k, so the step above
+;;; solves it directly - no long run toward the steady state, and no
+;;; splitting error in it.
+
+(defun cell-values (cell-index field)
+  "Return a fresh double-float vector of FIELD - a number, or a function of
+a cell id - at every cell, in CELL-INDEX order."
+  (let ((values (make-array (cell-index-count cell-index) :element-type 'double-float)))
+    (dotimes (i (length values) values)
+      (setf (aref values i)
+            (float (if (functionp field) (funcall field (index->cell-id cell-index i)) field) 1d0)))))
+
+(defun steady-state-concentrations (tessellation diffusivity decay-rate source
+                                    &key cell-index (tolerance *implicit-tolerance*))
+  "Return a fresh vector, in CELL-INDEX order (a fresh index by default),
+of the steady concentrations on TESSELLATION of one species with
+DIFFUSIVITY and first-order DECAY-RATE (numbers or functions of a cell
+id), produced at SOURCE (a function of a cell id: amount per cell volume
+per time), with no flux through the outer boundary: the solution of (k A +
+K) c = A s, K the two-point-flux matrix with face diffusivities the
+harmonic mean of the two cells' (so a cell of zero diffusivity is a wall).
+Symmetric positive definite, solved by CG. Signals an error unless every
+cell decays (k > 0)."
+  (let* ((cell-index (or cell-index (make-cell-index tessellation)))
+         (decay (cell-values cell-index decay-rate)))
+    (unless (every #'plusp decay)
+      (error "STEADY-STATE-CONCENTRATIONS: every cell needs a positive decay rate"))
+    (map '(simple-array double-float (*)) #'/
+         (implicit-diffusion-column (make-flux-stencil tessellation cell-index) 1d0
+                                    (cell-values cell-index diffusivity) (cell-values cell-index source)
+                                    :tolerance tolerance :capacity decay)
+         decay)))
+
 ;;; Advection with implicit upwinding (PLAN.md, Phase 5). With a flow
 ;;; field (SET-FLOW-FIELD!), each dissolved species solves
 ;;;
