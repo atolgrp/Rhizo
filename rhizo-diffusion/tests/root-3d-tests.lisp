@@ -87,12 +87,15 @@ distance from it, outward to FAR and inward. Returns (values tess root-p)."
 
 (test steady-exudation-from-a-root-matches-the-cylinder-solution
   ;; A root along z through a slab: radial K0 profile, uniform along z.
-  ;; lambda = 1.5 R. The mesh's grading g = |grad h| sets the error, a bias
-  ;; low everywhere: measured 2026-12-09 at r = 2 R, -0.7% at g = 0.1,
-  ;; -3.9% at 0.2, -7.4% at 0.3, the same for two seed sets. Hence g = 0.1
-  ;; here. Its cause is open: it is not the offset of seeds from their cell
-  ;; centroids, since moving the seeds onto the centroids (Lloyd steps) left
-  ;; it in place, and uniform meshes show none (scripts/phase6-gate.lisp, 2).
+  ;; lambda = 1.5 R. Read at the seeds, the mesh's grading g = |grad h| sets
+  ;; the error, a bias low everywhere: measured 2026-12-09 at r = 2 R, -0.7%
+  ;; at g = 0.1, -3.9% at 0.2, -7.4% at 0.3, the same for two seed sets.
+  ;; Hence g = 0.1 here. Cause (scratch probes, 2026-12-09): on a graded mesh
+  ;; the discrete value matches the exact one at the seed shifted by the local
+  ;; mean seed-to-centroid offset, about 0.55 h |grad h| towards the coarse
+  ;; side; read there, the mean error is under 0.4% for g 0.05-0.2. Lloyd steps
+  ;; leave the bias at the seeds because a density-weighted CVT puts each seed
+  ;; at its density centroid, not its geometric centroid.
   (let ((flux 1d0) (d 1d0) (k (/ 1d0 2.25d0)) (radius 1d0) (spacing 0.1d0))
     (multiple-value-bind (tess root-p) (root-test-mesh :radius radius :spacing spacing :half-width 9d0 :far 1d0
                                                        :grading 0.1d0)
