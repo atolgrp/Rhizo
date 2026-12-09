@@ -586,12 +586,22 @@ error unless delta is below RADIUS."
 (defun conform-seeds-to-cylinder (seeds axis-point direction radius length spacing
                                   &key (offset 0.25d0) (band 1d0))
   "Return a fresh vector of SEEDS with the root cylinder (AXIS-POINT,
-DIRECTION, RADIUS, LENGTH) made to lie on cell faces: the seeds inside it
-or within BAND x SPACING outside it (between the cylinder's ends) are
-dropped, and its CYLINDER-SURFACE-SEEDS at SPACING and OFFSET added after
-the rest. The root cells are then the inner seeds' cells. Assumed: a root
-that ends inside the domain ends in a flat, unconforming cap."
-  (let ((reach (+ radius (* band spacing))))
+DIRECTION, RADIUS, LENGTH) made to lie on cell faces: the seeds within
+BAND x SPACING of its curved surface, inside or outside (between the
+cylinder's ends), are dropped, and its CYLINDER-SURFACE-SEEDS at SPACING
+and OFFSET added after the rest. The root cells are then the cells of the
+inner surface seeds and of the SEEDS deeper inside. SEEDS should fill the
+root's interior (coarsening inward): without them the inner surface cells
+reach the axis as wedges, and clipping each costs about (RADIUS /
+SPACING)^2 times more (measured 2026-12-09: a 300 um segment of a 150 um
+root at 4 um spacing, 112k seeds, built in 44 s with its interior filled
+and did not finish in 10 minutes without). Assumed: a root that ends inside
+the domain ends in a flat, unconforming cap."
+  (let ((outer (+ radius (* band spacing))) (inner (- radius (* band spacing))))
     (concatenate 'vector
-                 (remove-if (lambda (p) (inside-cylinder-p (as-vec3 p) axis-point direction reach length)) seeds)
+                 (remove-if (lambda (p)
+                              (let ((p (as-vec3 p)))
+                                (and (inside-cylinder-p p axis-point direction outer length)
+                                     (not (inside-cylinder-p p axis-point direction inner length)))))
+                            seeds)
                  (cylinder-surface-seeds axis-point direction radius length spacing :offset offset))))

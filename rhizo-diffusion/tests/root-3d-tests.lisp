@@ -31,14 +31,27 @@
   "Test helper: a 3D mesh around a root of RADIUS along z through the
 centre of [-HALF-WIDTH, HALF-WIDTH]^2 x [0, DEPTH], conforming seeds at
 SPACING on the root surface, the spacing growing at GRADING per unit
-distance to FAR. Returns (values tess root-p)."
+distance from it, outward to FAR and inward. Returns (values tess root-p)."
   (let* ((axis (vec3 0 0 0)) (direction (vec3 0 0 1))
          (lo (vec3 (- half-width) (- half-width) 0)) (hi (vec3 half-width half-width depth))
-         (spacing-fn (lambda (p) (min far (+ spacing (* grading (max 0d0 (- (cylinder-axis-distance p axis direction) radius)))))))
+         (spacing-fn (lambda (p) (min far (+ spacing (* grading (abs (- (cylinder-axis-distance p axis direction) radius)))))))
          (seeds (conform-seeds-to-cylinder (graded-seeds lo hi spacing-fn :grading grading :seed seed)
                                            axis direction radius depth spacing))
          (tess (make-voronoi-3d-tessellation seeds :lo lo :hi hi)))
     (values tess (cylinder-root-predicate tess axis direction radius))))
+
+(test conforming-seeds-clear-only-a-band-about-the-root-surface
+  ;; seeds within one spacing of the surface go, inside or out; seeds deep
+  ;; inside stay, so the inner surface cells do not reach the axis as wedges
+  (let* ((axis (vec3 0 0 0)) (direction (vec3 0 0 1)) (h 0.1d0)
+         (deep (vec3 0.2d0 0 0.3d0)) (inner-band (vec3 0.95d0 0 0.3d0))
+         (outer-band (vec3 0 1.05d0 0.3d0)) (outside (vec3 1.3d0 0 0.3d0))
+         (seeds (conform-seeds-to-cylinder (vector deep inner-band outer-band outside) axis direction 1d0 0.6d0 h)))
+    (is (find deep seeds :test #'equalp))
+    (is (find outside seeds :test #'equalp))
+    (is (not (find inner-band seeds :test #'equalp)))
+    (is (not (find outer-band seeds :test #'equalp)))
+    (is (= (+ 2 (length (cylinder-surface-seeds axis direction 1d0 0.6d0 h))) (length seeds)))))
 
 (test a-conforming-mesh-has-the-root-surface-and-volume
   (multiple-value-bind (tess root-p) (root-test-mesh)
