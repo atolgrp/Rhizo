@@ -165,6 +165,22 @@
                            (edge-length tess i (polyhedron-face-label f))))
                    1d-12))))))))
 
+(test voronoi-cell-geometry-keeps-the-volume-and-each-face-area
+  ;; the builder keeps this summary of each cell instead of its polyhedron
+  (let* ((seeds (random-points-3d 30 12))
+         (tree (make-kd-tree seeds))
+         (box (box-polyhedron (vec3 0 0 0) (vec3 1 1 1))))
+    (dotimes (i 30)
+      (multiple-value-bind (j nearest) (kd-tree-nearest tree (svref seeds i) i)
+        (declare (ignore j))
+        (let* ((faces (voronoi-cell i seeds tree box nearest))
+               (geometry (voronoi-cell-geometry faces (svref seeds i))))
+          (is (= (polyhedron-volume faces (svref seeds i)) (car geometry)) "cell ~a volume" i)
+          (is (equal (mapcar #'polyhedron-face-label faces) (mapcar #'car (cdr geometry))) "cell ~a labels" i)
+          (is (every (lambda (face entry) (= (face-polygon-area (polyhedron-face-vertices face)) (cdr entry)))
+                     faces (cdr geometry))
+              "cell ~a areas" i))))))
+
 (test voronoi-cells-fill-the-box-and-close
   (let* ((lo (vec3 0 0 0)) (hi (vec3 1 2 0.5d0))
          (seeds (map 'vector (lambda (p) (vec3 (aref p 0) (* 2 (aref p 1)) (* 0.5d0 (aref p 2))))

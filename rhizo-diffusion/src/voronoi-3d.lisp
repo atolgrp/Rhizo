@@ -329,22 +329,31 @@ none coincide; signals an error otherwise."
                    (or distance (reduce #'max (v3- hi lo)))))
        (alexandria:iota (length seeds))))
 
-(defun voronoi-face-areas (cells seeds)
+(defun voronoi-cell-geometry (faces seed)
+  "Return the fresh summary (volume . face-areas) of the Voronoi cell FACES
+of SEED: its POLYHEDRON-VOLUME from SEED and a list of (label . area), one
+per face in the order of FACES. The builder keeps this instead of the
+polyhedron, which takes about five times the memory."
+  (cons (polyhedron-volume faces seed)
+        (mapcar (lambda (face)
+                  (cons (polyhedron-face-label face) (face-polygon-area (polyhedron-face-vertices face))))
+                faces)))
+
+(defun voronoi-face-areas (geometries seeds)
   "Return a fresh EQUAL hash-table (i . j), i < j -> the area of the face
-between cells I and J, from CELLS (a vector of each seed's faces) and
-SEEDS: the mean of the areas the two cells give it. Faces both cells give
-as below 1e-10 d^2 (d the seed distance) - a bisector touching at an edge
-or corner, up to round-off - are left out. Signals an error when the two
-cells disagree by more than 1e-9 (d^2 + area)."
+between cells I and J, from GEOMETRIES (a vector of each seed's
+VORONOI-CELL-GEOMETRY) and SEEDS: the mean of the areas the two cells give
+it. Faces both cells give as below 1e-10 d^2 (d the seed distance) - a
+bisector touching at an edge or corner, up to round-off - are left out.
+Signals an error when the two cells disagree by more than 1e-9 (d^2 +
+area)."
   (let ((pairs (make-hash-table :test 'equal)))
-    (loop for faces across cells for i from 0
-          do (dolist (face faces)
-               (let ((j (polyhedron-face-label face)))
-                 (when (integerp j)
-                   (let ((entry (or (gethash (cons (min i j) (max i j)) pairs)
-                                    (setf (gethash (cons (min i j) (max i j)) pairs) (cons 0d0 0d0))))
-                         (area (face-polygon-area (polyhedron-face-vertices face))))
-                     (if (< i j) (incf (car entry) area) (incf (cdr entry) area)))))))
+    (loop for (nil . faces) across geometries for i from 0
+          do (loop for (j . area) in faces
+                   when (integerp j)
+                     do (let ((entry (or (gethash (cons (min i j) (max i j)) pairs)
+                                         (setf (gethash (cons (min i j) (max i j)) pairs) (cons 0d0 0d0)))))
+                          (if (< i j) (incf (car entry) area) (incf (cdr entry) area)))))
     (let ((areas (make-hash-table :test 'equal)))
       (maphash (lambda (pair entry)
                  (destructuring-bind (a . b) entry
@@ -357,29 +366,31 @@ cells disagree by more than 1e-9 (d^2 + area)."
                pairs)
       areas)))
 
-(defun voronoi-boundary-faces (cells seeds lo hi)
+(defun voronoi-boundary-faces (geometries seeds lo hi)
   "Return the BOUNDARY-FACES alist (side . list of (cell-id area distance))
-of CELLS on the six sides of the box LO-HI, DISTANCE from the seed to the
-side's plane. Faces of zero area are left out."
+of the cells of GEOMETRIES (a vector of each seed's VORONOI-CELL-GEOMETRY)
+on the six sides of the box LO-HI, DISTANCE from the seed to the side's
+plane. Faces of zero area are left out."
   (loop for side in '(:top :bottom :left :right :front :back)
         collect (multiple-value-bind (axis sign) (side-axis side)
                   (let ((plane (aref (if (minusp sign) lo hi) axis)))
                     (cons side
-                          (loop for faces across cells for i from 0
-                                for face = (find side faces :key #'polyhedron-face-label)
-                                for area = (if face (face-polygon-area (polyhedron-face-vertices face)) 0d0)
+                          (loop for (nil . faces) across geometries for i from 0
+                                for area = (or (cdr (assoc side faces)) 0d0)
                                 when (plusp area)
                                   collect (list i area (abs (- plane (aref (svref seeds i) axis))))))))))
 
-(defun make-voronoi-3d-tessellation (seeds &key (lo (vec3 0 0 0)) hi)
+(defun make-voronoi-3d-tessellation (seeds &key (lo (vec3 0 0 0)) hi (workers 4))
   "Return the finite-volume HASH-GRAPH-TESSELLATION of the exact Voronoi
 diagram of SEEDS (a sequence of 3D points) clipped to the box with corners
 LO and HI: cell i is seed i's region, its value point the seed, CELL-AREA
 its volume, EDGE-LENGTH the area of a shared face and EDGE-WEIGHT and
 FACE-DISTANCE the seed distance, and BOUNDARY-FACES the faces on the six
-box sides (y the depth axis, growing downward). Signals an error for a
-seed not strictly inside the box, for coinciding seeds, or if two cells
-disagree on a shared face."
+box sides (y the depth axis, growing downward). The cells are built on
+WORKERS threads (CALL-WITH-KERNEL; each cell on its own, so the result
+does not depend on WORKERS), each reduced to its VORONOI-CELL-GEOMETRY as
+soon as it is clipped. Signals an error for a seed not strictly inside the
+box, for coinciding seeds, or if two cells disagree on a shared face."
   (unless hi (error "MAKE-VORONOI-3D-TESSELLATION: give the box's far corner :HI"))
   (let* ((seeds (map 'vector #'as-vec3 seeds))
          (lo (as-vec3 lo)) (hi (as-vec3 hi))
@@ -387,15 +398,21 @@ disagree on a shared face."
          (tree (make-kd-tree seeds))
          (nearest (check-voronoi-seeds seeds tree lo hi))
          (box (box-polyhedron lo hi))
-         (cells (map 'vector (lambda (i) (voronoi-cell i seeds tree box (aref nearest i)))
-                     (alexandria:iota n)))
-         (face-areas (voronoi-face-areas cells seeds))
+         (geometries (call-with-kernel
+                      (lambda ()
+                        (lparallel:pmap 'vector
+                                        (lambda (i)
+                                          (voronoi-cell-geometry (voronoi-cell i seeds tree box (aref nearest i))
+                                                                 (svref seeds i)))
+                                        (alexandria:iota n)))
+                      :workers workers))
+         (face-areas (voronoi-face-areas geometries seeds))
          (adjacency (make-hash-table :test 'equal))
          (volumes (make-hash-table :test 'equal))
          (edge-lengths (make-hash-table :test 'equal)))
     (dotimes (i n)
       (ensure-cell! adjacency i)
-      (setf (gethash i volumes) (polyhedron-volume (aref cells i) (svref seeds i))))
+      (setf (gethash i volumes) (car (aref geometries i))))
     (maphash (lambda (pair area)
                (destructuring-bind (i . j) pair
                  (add-edge! adjacency i j (point-distance (svref seeds i) (svref seeds j)))
@@ -403,7 +420,7 @@ disagree on a shared face."
              face-areas)
     (make-fv-tessellation adjacency :cell-areas volumes :edge-lengths edge-lengths
                                     :cell-positions (positions-table (alexandria:iota n) (lambda (i) (svref seeds i)))
-                                    :boundary-faces (voronoi-boundary-faces cells seeds lo hi))))
+                                    :boundary-faces (voronoi-boundary-faces geometries seeds lo hi))))
 
 ;;; Seeds. A Voronoi mesh is only as fine as its seeds are dense: one seed
 ;;; per h^3 gives cells of mean volume h^3. GRADED-SEEDS lets h vary - fine

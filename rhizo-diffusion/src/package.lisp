@@ -398,6 +398,8 @@
    #:polyhedron-volume
    #:polyhedron-max-distance
    #:clip-polyhedron
+   #:voronoi-cell
+   #:voronoi-cell-geometry
    #:make-voronoi-3d-tessellation
    #:uniform-seeds
    #:graded-seeds
