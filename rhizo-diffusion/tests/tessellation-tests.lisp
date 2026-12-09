@@ -197,6 +197,78 @@ can be checked precisely. Small enough to check everything by hand."
     (is (equal '(0.0d0 . 0.0d0) (cell-position partial 0)))
     (signals error (cell-position partial 1))))
 
+;;; Coordinate vectors and the spatial dimension (PLAN.md Phase 6, step 1).
+;;; A 3D tessellation stores each value point as a double-float vector
+;;; #(x y z); 2D tessellations keep their (x . y) conses, so every 2D result
+;;; stays bit-identical. CELL-POINT reads either as a coordinate vector.
+
+(defun line-3d-adjacency ()
+  "Three cells in a chain, 0-1-2."
+  (let ((adjacency (make-hash-table :test 'eql)))
+    (add-edge! adjacency 0 1 1.0d0)
+    (add-edge! adjacency 1 2 1.0d0)
+    adjacency))
+
+(defun line-3d-position (id)
+  "Value points 3 apart (0 to 1) and 4 apart (1 to 2) in 3D."
+  (ecase id (0 #(0 0 0)) (1 #(1 2 2)) (2 #(1 2 6))))
+
+(defun line-3d-tessellation ()
+  "A finite-volume tessellation of the three-cell chain with 3D value points."
+  (make-fv-tessellation (line-3d-adjacency)
+                        :cell-areas (alexandria:alist-hash-table '((0 . 1d0) (1 . 1d0) (2 . 1d0))
+                                                                 :test 'equal)
+                        :edge-lengths (let ((h (make-hash-table :test 'equal)))
+                                        (set-edge-length! h 0 1 1d0)
+                                        (set-edge-length! h 1 2 1d0)
+                                        h)
+                        :cell-positions (positions-table '(0 1 2) #'line-3d-position)))
+
+(test point-distance-takes-coordinate-vectors-of-any-dimension
+  (is (eql 3.0d0 (point-distance #(0 0 0) #(1 2 2))))
+  (is (eql 5.0d0 (point-distance #(0 0) #(3 4))))
+  (is (= (point-distance '(1 . 2) '(4 . 6)) (point-distance #(1 2) #(4 6))))
+  (signals error (point-distance '(0 . 0) #(3 4)) "a cons and a vector do not mix")
+  (signals error (point-distance #(0 0) #(1 2 2)) "dimensions must agree"))
+
+(test positions-table-keeps-3d-points-as-double-float-vectors
+  (let ((table (positions-table '(0 1) (lambda (id) (if (= id 0) #(1 2 3) #(1/2 0 4))))))
+    (is (equalp #(1d0 2d0 3d0) (gethash 0 table)))
+    (is (typep (gethash 1 table) '(simple-array double-float (3))))
+    (is (equalp #(0.5d0 0d0 4d0) (gethash 1 table)))))
+
+(test spatial-dimension-of-2d-and-3d-tessellations
+  (is (= 2 (spatial-dimension (voronoi-grid-tessellation (make-nearest-seed-grid 40 40 10 :seed 2)))))
+  (is (= 3 (spatial-dimension (line-3d-tessellation))))
+  (signals error (spatial-dimension (make-hash-graph-tessellation (tiny-square-adjacency)))
+    "a tessellation without value points has no dimension"))
+
+(test cell-point-matches-cell-position-in-2d
+  (let ((tess (voronoi-grid-tessellation (make-nearest-seed-grid 40 40 10 :seed 2))))
+    (dolist (id (cell-ids tess))
+      (let ((p (cell-position tess id)))
+        (is (equalp (vector (car p) (cdr p)) (cell-point tess id)))))))
+
+(test cell-point-returns-a-fresh-vector
+  (let* ((tess (line-3d-tessellation))
+         (p (cell-point tess 1)))
+    (setf (aref p 0) 99d0)
+    (is (equalp #(1d0 2d0 2d0) (cell-point tess 1)))))
+
+(test a-3d-tessellation-measures-face-distances-in-3d
+  (let ((tess (line-3d-tessellation)))
+    (is (= 3d0 (face-distance tess 0 1)))
+    (is (= 4d0 (face-distance tess 1 2)))
+    (is (equalp #(1d0 2d0 6d0) (cell-point tess 2)))
+    (signals error (cell-position tess 0) "CELL-POSITION is (x . y) only")))
+
+(test make-fv-tessellation-rejects-mixed-position-kinds
+  (signals error (make-fv-tessellation
+                  (line-3d-adjacency)
+                  :cell-positions (positions-table '(0 1 2)
+                                                   (lambda (id)
+                                                     (if (= id 1) '(1 . 2) (line-3d-position id)))))))
+
 (test nearest-cell-picks-the-closest-value-point
   (let ((tess (make-hash-graph-tessellation
                (tiny-square-adjacency)

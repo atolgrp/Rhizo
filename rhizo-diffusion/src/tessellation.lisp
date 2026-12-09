@@ -44,12 +44,14 @@ tess a b) and (EDGE-WEIGHT tess b a) are always equal."))
 ;;; the wrong data. See the HASH-GRAPH-TESSELLATION methods below.
 
 (defgeneric cell-area (tessellation cell-id)
-  (:documentation "Return the area of CELL-ID in TESSELLATION (a 2D proxy
-for volume, used to convert flux into a concentration rate)."))
+  (:documentation "Return the measure of CELL-ID in TESSELLATION: its area
+in 2D (a proxy for volume per unit depth) and its volume in 3D. Used to
+convert flux into a concentration rate."))
 
 (defgeneric edge-length (tessellation a b)
-  (:documentation "Return the length of the shared boundary between
-adjacent cells A and B in TESSELLATION. Symmetric, like EDGE-WEIGHT."))
+  (:documentation "Return the measure of the boundary shared by adjacent
+cells A and B in TESSELLATION: its length in 2D, its area in 3D. Symmetric,
+like EDGE-WEIGHT."))
 
 (defgeneric face-distance (tessellation a b)
   (:documentation "Return the distance between the points at which
@@ -73,7 +75,20 @@ without boundary geometry."))
 CELL-ID holds its value: its seed on a Voronoi grid, its centroid for a GIS
 polygon. FACE-DISTANCE is measured between these points, so this is where
 the two-point flux is consistent. Initial conditions, source placement and
-comparisons with analytic solutions evaluate fields here."))
+comparisons with analytic solutions evaluate fields here. 2D only: a 3D
+tessellation signals an error here, and its points are read with
+CELL-POINT."))
+
+(defgeneric cell-point (tessellation cell-id)
+  (:documentation "Return a fresh double-float coordinate vector, #(x y)
+in 2D or #(x y z) in 3D, of the point at which CELL-ID holds its value - the
+point CELL-POSITION gives as (x . y) in 2D. Code that must work in 3D reads
+value points through this (PLAN.md Phase 6, step 1)."))
+
+(defgeneric spatial-dimension (tessellation)
+  (:documentation "Return 2 or 3: the number of coordinates of
+TESSELLATION's value points. Signals an error for a tessellation built
+without value points."))
 
 ;;; The one concrete implementation used everywhere in this project: an
 ;;; explicit adjacency table, id -> alist of (neighbor-id . weight). Any
@@ -100,9 +115,10 @@ this tessellation was built without geometry data - see CELL-AREA.")
 (neighbor-id . distance), or NIL if built without geometry data - see
 FACE-DISTANCE and FACE-DISTANCES-FROM-POSITIONS.")
    (cell-positions :initarg :cell-positions :initform nil :reader tessellation-cell-positions
-                   :documentation "EQUAL hash-table: cell-id -> (x . y)
-double-float point, or NIL if built without geometry data - see
-CELL-POSITION.")
+                   :documentation "EQUAL hash-table: cell-id -> value point,
+an (x . y) cons of double-floats in 2D or a double-float vector #(x y z) in
+3D, all of one kind; or NIL if built without geometry data - see
+CELL-POSITION, CELL-POINT and SPATIAL-DIMENSION.")
    (boundary-faces :initarg :boundary-faces :initform nil :reader tessellation-boundary-faces
                    :documentation "Alist side -> list of (cell-id length
 distance), or NIL if built without boundary geometry - see BOUNDARY-FACES.")))
@@ -128,7 +144,11 @@ of (cell-id length distance) (see the generic function BOUNDARY-FACES)."
 geometry: CELL-AREAS, EDGE-LENGTHS, CELL-POSITIONS and (optionally)
 BOUNDARY-FACES as given, and FACE-DISTANCES derived from CELL-POSITIONS
 \(FACE-DISTANCES-FROM-POSITIONS). Every grid builder goes through here, so
-FACE-DISTANCE and CELL-POSITION cannot disagree."
+FACE-DISTANCE and CELL-POSITION cannot disagree. Signals an error if
+CELL-POSITIONS mixes 2D conses and coordinate vectors, or vectors of
+different lengths (POSITIONS-DIMENSION)."
+  (when cell-positions
+    (positions-dimension cell-positions))
   (make-hash-graph-tessellation
    adjacency :cell-areas cell-areas :edge-lengths edge-lengths
              :cell-positions cell-positions :boundary-faces boundary-faces
@@ -186,14 +206,64 @@ not the mechanistic reaction-diffusion engine."))
         (error "FACE-DISTANCE: no distance recorded between cells ~s and ~s" a b))
       (cdr entry))))
 
-(defmethod cell-position ((tess hash-graph-tessellation) cell-id)
+(defun stored-cell-point (tess cell-id caller)
+  "Return the value point TESS stores for CELL-ID, as stored: an (x . y)
+cons in 2D or a coordinate vector in 3D. Signals an error naming CALLER if
+TESS has no value points or none for CELL-ID."
   (let ((positions (tessellation-cell-positions tess)))
     (unless positions
-      (error "CELL-POSITION: this tessellation was built without geometry data."))
+      (error "~a: this tessellation was built without geometry data." caller))
     (multiple-value-bind (point foundp) (gethash cell-id positions)
       (unless foundp
-        (error "CELL-POSITION: no position recorded for cell ~s" cell-id))
+        (error "~a: no position recorded for cell ~s" caller cell-id))
       point)))
+
+(defmethod cell-position ((tess hash-graph-tessellation) cell-id)
+  (let ((point (stored-cell-point tess cell-id "CELL-POSITION")))
+    (unless (consp point)
+      (error "CELL-POSITION: cell ~s has a ~dD value point; use CELL-POINT."
+             cell-id (length point)))
+    point))
+
+(defmethod cell-point ((tess hash-graph-tessellation) cell-id)
+  (let ((point (stored-cell-point tess cell-id "CELL-POINT")))
+    (if (consp point)
+        (make-array 2 :element-type 'double-float
+                      :initial-contents (list (car point) (cdr point)))
+        (copy-seq point))))
+
+(defun point-dimension (point)
+  "Return the number of coordinates of POINT: 2 for an (x . y) cons, the
+length of a coordinate vector."
+  (if (consp point) 2 (length point)))
+
+(defun positions-dimension (positions)
+  "Return the number of coordinates (2 or 3) shared by every value point in
+the hash-table POSITIONS. Signals an error if POSITIONS is empty, mixes
+\(x . y) conses with coordinate vectors, mixes vector lengths, or holds
+vectors that are neither 2 nor 3 long."
+  (let ((kinds (remove-duplicates
+                (loop for point being the hash-values of positions
+                      collect (if (consp point) :cons (length point))))))
+    (cond ((null kinds)
+           (error "POSITIONS-DIMENSION: no value points."))
+          ((rest kinds)
+           (error "POSITIONS-DIMENSION: value points of mixed kinds ~s (conses are :CONS, vectors their length)."
+                  kinds))
+          ((eq (first kinds) :cons) 2)
+          ((member (first kinds) '(2 3)) (first kinds))
+          (t (error "POSITIONS-DIMENSION: value points have ~d coordinates; expected 2 or 3."
+                    (first kinds))))))
+
+(defmethod spatial-dimension ((tess hash-graph-tessellation))
+  (let ((positions (tessellation-cell-positions tess)))
+    (unless (and positions (plusp (hash-table-count positions)))
+      (error "SPATIAL-DIMENSION: this tessellation was built without value points."))
+    (block first-point
+      (maphash (lambda (id point)
+                 (declare (ignore id))
+                 (return-from first-point (point-dimension point)))
+               positions))))
 
 (defmethod boundary-faces ((tess hash-graph-tessellation) side)
   (unless (member side '(:top :bottom :left :right))
@@ -228,21 +298,42 @@ nearest. Used to place sources. Ties go to the first cell in CELL-IDS order."
                   id best))
             (rest ids) :initial-value (first ids))))
 
+(defun double-float-point (point)
+  "Return POINT with every coordinate converted to a double-float: a fresh
+\(x . y) cons for a cons, a fresh (SIMPLE-ARRAY DOUBLE-FLOAT (*)) for a
+coordinate vector."
+  (if (consp point)
+      (cons (float (car point) 1.0d0) (float (cdr point) 1.0d0))
+      (map '(simple-array double-float (*)) (lambda (c) (float c 1.0d0)) point)))
+
 (defun positions-table (ids position-of)
-  "Return a fresh EQUAL hash-table cell-id -> (x . y) for every id in IDS,
-with each point from (FUNCALL POSITION-OF id) converted to double-floats."
+  "Return a fresh EQUAL hash-table cell-id -> value point for every id in
+IDS, each point from (FUNCALL POSITION-OF id) converted to double-floats
+\(DOUBLE-FLOAT-POINT): an (x . y) cons stays a cons, a coordinate vector
+such as #(x y z) becomes a double-float vector."
   (let ((table (make-hash-table :test 'equal :size (length ids))))
     (dolist (id ids table)
-      (let ((p (funcall position-of id)))
-        (setf (gethash id table) (cons (float (car p) 1.0d0) (float (cdr p) 1.0d0)))))))
+      (setf (gethash id table) (double-float-point (funcall position-of id))))))
 
 (defun point-distance (p0 p1)
-  "Return the Euclidean distance between points P0 and P1, each (x . y),
-as a double-float (integer pixel coordinates are converted first, so the
-square root is never taken in single precision)."
-  (let ((dx (float (- (car p1) (car p0)) 1.0d0))
-        (dy (float (- (cdr p1) (cdr p0)) 1.0d0)))
-    (sqrt (+ (* dx dx) (* dy dy)))))
+  "Return the Euclidean distance between points P0 and P1 as a
+double-float: both (x . y) conses, or both coordinate vectors of the same
+length (2D or 3D). Integer coordinates are converted first, so the square
+root is never taken in single precision. Signals an error for a cons and a
+vector, or vectors of different lengths."
+  (cond ((and (consp p0) (consp p1))
+         (let ((dx (float (- (car p1) (car p0)) 1.0d0))
+               (dy (float (- (cdr p1) (cdr p0)) 1.0d0)))
+           (sqrt (+ (* dx dx) (* dy dy)))))
+        ((and (vectorp p0) (vectorp p1) (= (length p0) (length p1)))
+         (loop with sum of-type double-float = 0d0
+               for a across p0
+               for b across p1
+               do (let ((d (float (- b a) 1.0d0)))
+                    (incf sum (* d d)))
+               finally (return (sqrt sum))))
+        (t (error "POINT-DISTANCE: ~s and ~s are not two points of the same kind and dimension."
+                  p0 p1))))
 
 (defun face-distances-from-positions (adjacency position-of)
   "Return a fresh EQUAL hash-table cell-id -> alist of (neighbor-id .

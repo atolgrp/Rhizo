@@ -12,6 +12,8 @@
    #:edge-length
    #:face-distance
    #:cell-position
+   #:cell-point
+   #:spatial-dimension
    #:nearest-cell
    #:well-mixed-tessellation
 
